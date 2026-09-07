@@ -373,37 +373,60 @@ diameter sets the proportions rather than the drawn size.
 
 The registered physical dimensions are:
 
-    +----------+----------+---------+----------+----------+---------+-------+
-    | Profile  | Finished | Margin  | Outer    | Inner    | Label   | Hole  |
-    |          | diameter | diameter| recorded | recorded | diameter|       |
-    +----------+----------+---------+----------+----------+---------+-------+
-    | single45 | 174.6    | 172.2   | 168.3    | 107.95   | 92.1    | 7.5   |
-    | ten      | 250.825  | 247.0   | 241.3    | 120.65   | 100.0   | 7.24  |
-    | lp       | 301.6    | 297.6   | 292.1    | 120.65   | 100.0   | 7.24  |
-    +----------+----------+---------+----------+----------+---------+-------+
+    +-----------------+----------+---------+----------+----------+---------+-------+
+    | Profile         | Finished | Margin  | Outer    | Inner    | Label   | Hole  |
+    |                 | diameter | diameter| recorded | recorded | diameter|       |
+    +-----------------+----------+---------+----------+----------+---------+-------+
+    | single45        | 174.6    | 172.2   | 168.3    | 107.95   | 92.1    | 7.5   |
+    | single45vintage | 174.6    | 172.2   | 168.3    | 107.95   | 84.0    | 7.5   |
+    | ten             | 250.825  | 247.0   | 241.3    | 120.65   | 100.0   | 7.24  |
+    | lp              | 301.6    | 297.6   | 292.1    | 120.65   | 100.0   | 7.24  |
+    +-----------------+----------+---------+----------+----------+---------+-------+
 
-All values are millimetres. Profile single45 additionally carries a 38.1 mm
-dink. The finished, outer-recorded, and inner-recorded diameters are the RIAA
+All values are millimetres. Profiles single45 and single45vintage additionally
+carry a 38.1 mm dink, with a 35.1 mm knockout inside it: the removable centre a
+listener pops out to leave the large hole behind. The knockout is derived
+rather than declared, as the dink less a 1.5 mm perforation either side, which
+is the dimension a plant actually specifies — a caliper laid across a knockout
+reads the moulded edge and comes back at 35.
+
+The finished, outer-recorded, and inner-recorded diameters are the RIAA
 dimensional standard. The label diameter is the dimension that standard leaves
 to the pressing plant, and the values above are the published plant trim. The
 margin diameter is defined by this format.
 
+The two 7 in profiles differ in nothing but the paper. Plant templates publish
+the 7 in label at two sizes and neither follows from the hole: 84 mm from GZ,
+Memphis, Press On, Precision and the UK houses, 92 mm from Gotta Groove,
+Pallas, United and most of the American ones, with thirteen of the templates
+covering small-hole and large-hole alike under one label spec. A record is
+therefore a profile and a hole independently, and a dinked 1950s single is
+single45vintage cut with its knockout removed.
+
 The derived pixel geometry is:
 
-    +----------+---------+------+-------+---------------+---------------+------------+-----------+
-    | Profile  | Spindle | Dink | Label | Payload inner | Payload outer | Outer edge | Lead band |
-    +----------+---------+------+-------+---------------+---------------+------------+-----------+
-    | single45 | 12      | 63   | 151   | 169           | 280           | 287        | 6         |
-    | ten      | 8       | none | 114   | 130           | 280           | 287        | 6         |
-    | lp       | 7       | none |  95   | 109           | 280           | 287        | 6         |
-    +----------+---------+------+-------+---------------+---------------+------------+-----------+
+    +-----------------+---------+------+---------+-------+---------------+---------------+------------+-----------+
+    | Profile         | Spindle | Dink | Knockout| Label | Payload inner | Payload outer | Outer edge | Lead band |
+    +-----------------+---------+------+---------+-------+---------------+---------------+------------+-----------+
+    | single45        | 12      | 63   | 58      | 151   | 177           | 280           | 287        | 6         |
+    | single45vintage | 12      | 63   | 58      | 138   | 177           | 280           | 287        | 6         |
+    | ten             | 8       | none | none    | 114   | 138           | 279           | 287        | 7         |
+    | lp              | 7       | none | none    |  95   | 115           | 281           | 287        | 5         |
+    +-----------------+---------+------+---------+-------+---------------+---------------+------------+-----------+
 
 All values are pixel radii, except the lead band, which is a thickness. The
-payload inner radius is the label radius plus a per-profile label clearance of
-18, 16, and 14 pixels respectively.
+payload inner radius is the scaled inner recorded diameter of Section 5.1, and
+the label clearance is the difference that falls out of it: 26, 24, and 20
+pixels respectively. The clearance is a consequence of the registered physical
+geometry and not a free parameter. A profile that fixes it independently puts
+the last turn of the cut inside the minimum inside diameter of recording,
+closer to the label than a plant would cut, and narrows the trailer band that
+carries the second half of the BRD1 stream.
 
 The margin radius is 283 for all three profiles, so every profile shares an
-outer rim thickness of 4 pixels and a lead-in band thickness of 6 pixels.
+outer rim thickness of 4 pixels. The lead-in band thickness is not shared: it
+is the gap between the margin radius and the scaled outer recorded diameter,
+and it is 6, 7, and 5 pixels respectively.
 
     margin_radius        = round_half_up((margin_diameter_mm / 2) * scale)
     outer_rim_thickness  = outer_radius - margin_radius
@@ -412,8 +435,9 @@ outer rim thickness of 4 pixels and a lead-in band thickness of 6 pixels.
     payload_inner_radius = label_radius + label_clearance
 
 The header metadata band lies between the payload outer radius and the header
-outer radius, that is between radii 280 and 286. The trailer metadata band lies
-between the label radius and the payload inner radius.
+outer radius, which is 286 for every profile; the band is therefore 280 to 286
+on single45, 279 to 286 on ten, and 281 to 286 on lp. The trailer metadata band
+lies between the label radius and the payload inner radius.
 
 A cut need not carry its programme across the whole payload band. The radius
 at which the programme's groove stops is the cut inner radius, declared in the
@@ -424,15 +448,18 @@ declares a cut inner radius of zero and has no lead-out band.
 
 ### 5.2 Registered Profile Codes
 
-    +------+----------+
-    | Code | Profile  |
-    +------+----------+
-    | 0    | single45 |
-    | 1    | lp       |
-    | 2    | ten      |
-    +------+----------+
+    +------+-----------------+
+    | Code | Profile         |
+    +------+-----------------+
+    | 0    | single45        |
+    | 1    | lp              |
+    | 2    | ten             |
+    | 3    | single45vintage |
+    +------+-----------------+
 
-The codes are historical rather than ordered by size. An encoder MUST use the
+The codes are historical rather than ordered by size. Code 3 was registered
+after the first three and takes the next number rather than a place among
+them. An encoder MUST use the
 code above. A decoder MUST reject any other code.
 
 ## 6. Spiral Tracing
@@ -638,12 +665,18 @@ the payload spiral uses. Their pitches are fixed by the profile:
     header_pitch  = max(header_outer_radius - payload_outer_radius, 1)
                     / (2 * PI * 2.0)
     trailer_pitch = max(payload_inner_radius - label_radius, 1)
-                    / (2 * PI * 4.0)
+                    / (2 * PI * 2.0)
 
 The header metadata spiral uses two turns, from the header outer radius inward
-to the payload outer radius. The trailer metadata spiral uses four turns, from
-the payload inner radius inward to the label radius. Each band keeps only
+to the payload outer radius. The trailer metadata spiral also uses two turns,
+from the payload inner radius inward to the label radius. Each band keeps only
 traced pixels strictly between its two radii.
+
+The trailer's two turns are cut across the whole label clearance, so the gap
+between them is half that clearance: 13, 12, and 10 pixels. That gap is not
+slack. A pressed record carries its matrix and stamper marks in the smooth
+band inside the last groove, and a trailer that fills its clearance with turns
+leaves nowhere to put them.
 
 BRD1 is one logical byte stream written to the header first and then continued
 in the trailer.
