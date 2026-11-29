@@ -259,6 +259,14 @@ pub use clock::{
     TONE_CLOCK_ROTATION_UNITS_PER_TURN, TONE_CLOCK_SPAN_UNITS,
 };
 
+pub mod field;
+pub use field::{
+    decode_toned_field, dequantize_5bit, encode_toned_field, quantize_5bit, tone_field_spans,
+    ToneField, TONE_FIELD_DEFAULT_FEEDBACK_Q8, TONE_FIELD_DEFAULT_GAP_LIGHTNESS_Q8,
+    TONE_FIELD_DEFAULT_GRID, TONE_FIELD_MAX_FEEDBACK_Q8, TONE_FIELD_MAX_GRID,
+    TONE_FIELD_MIN_GRID,
+};
+
 pub mod oklch;
 pub use oklch::{
     adaptive_gap_tone_lightness, lighten_base_oklch, oklch_lightness, validate_gap_tone_lightness,

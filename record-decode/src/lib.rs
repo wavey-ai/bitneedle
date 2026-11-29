@@ -1,8 +1,8 @@
 use anyhow::{bail, Context, Result};
 use bytes2rgb::rgba_to_bytes as track_rgba_to_bytes;
 use bytes2rgb::{
-    decode_toned_clock_raster, decode_toned_spans, ClockSlot, ToneClock,
-    ToneOrdering as BytesToneOrdering, ToneSpan, TonedConfig,
+    decode_toned_clock_raster, decode_toned_field, decode_toned_spans, ClockSlot, ToneClock,
+    ToneField, ToneOrdering as BytesToneOrdering, ToneSpan, TonedConfig,
 };
 use record_core::{
     build_lead_in_spiral_indices, known_record_profile_names, normalize_record_profile_name,
@@ -14,6 +14,7 @@ use record_descriptor::{
 
 pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
 pub const PAYLOAD_ENCODING_TONED_V2: &str = "toned-v2";
+pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
 
 #[derive(Debug, Clone)]
 pub struct DecodedChunkStream {
@@ -128,6 +129,45 @@ fn decode_clock_toned_track_to_bytes(
         expected_byte_length,
     )
     .context("failed to decode toned-v2 groove pixels")
+}
+
+fn decode_field_toned_track_to_bytes(
+    track_data: &[u8],
+    pixel_indices: &[usize],
+    width: usize,
+    height: usize,
+    field: &record_descriptor::ToneFieldDescriptor,
+    expected_byte_length: Option<usize>,
+) -> Result<Vec<u8>> {
+    record_descriptor::validate_tone_field(field, expected_byte_length)
+        .context("invalid toned-v3 tone field")?;
+    let groove_field = ToneField {
+        grid_size: field.grid_size,
+        bits_per_pixel: u32::from(field.bits_per_pixel),
+        feedback_q8: field.feedback_q8,
+        gap_lightness_q8: field.gap_lightness_q8,
+        raw_8bit_cells: field.raw_8bit_cells,
+        cells: field.cells.clone(),
+        gap_switch_offsets: field.gap_switch_offsets.clone(),
+    };
+    let needed = expected_byte_length
+        .map(|length| record_descriptor::tone_field_pixel_count(field, length))
+        .transpose()?
+        .unwrap_or(pixel_indices.len())
+        .min(pixel_indices.len());
+    let coords: Vec<(usize, usize)> = pixel_indices[..needed]
+        .iter()
+        .map(|&idx| (idx % width, idx / width))
+        .collect();
+    decode_toned_field(
+        &track_data[..needed * 4],
+        &groove_field,
+        &coords,
+        width,
+        height,
+        expected_byte_length,
+    )
+    .context("failed to decode toned-v3 groove pixels")
 }
 
 /// The magic a raw sidecar starts with. See [`load_record_rgba`].
@@ -483,6 +523,20 @@ fn chunk_stream_from_rgba(
                 width,
                 height,
                 clock,
+                resolved_byte_length,
+            )?
+        }
+        PAYLOAD_ENCODING_TONED_V3 => {
+            let field = descriptor
+                .tone_field
+                .as_ref()
+                .context("toned-v3 record descriptor has no tone field")?;
+            decode_field_toned_track_to_bytes(
+                &track_data,
+                &pixel_indices,
+                width,
+                height,
+                field,
                 resolved_byte_length,
             )?
         }

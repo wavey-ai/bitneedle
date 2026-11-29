@@ -856,6 +856,14 @@ pub use clock::{
     TONE_CLOCK_ROTATION_UNITS_PER_TURN,
 };
 
+pub mod field;
+pub use field::{
+    decode_toned_field, dequantize_5bit, encode_toned_field, quantize_5bit, tone_field_spans,
+    ToneField, TONE_FIELD_DEFAULT_FEEDBACK_Q8, TONE_FIELD_DEFAULT_GAP_LIGHTNESS_Q8,
+    TONE_FIELD_DEFAULT_GRID, TONE_FIELD_MAX_FEEDBACK_Q8, TONE_FIELD_MAX_GRID,
+    TONE_FIELD_MIN_GRID,
+};
+
 /// Configuration for a [`TonedPalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TonedConfig {

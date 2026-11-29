@@ -3134,6 +3134,7 @@ fn descriptor_input_with_rewrite_options(
         bsc_pointer: Some(encode_sidecar_header_pointer(&pointer)?),
         tone_spans: descriptor.tone_spans.clone(),
         tone_clock: descriptor.tone_clock.clone(),
+        tone_field: descriptor.tone_field.clone(),
         cache_encryption: descriptor.cache_encryption.clone(),
         chain_anchor: descriptor.chain_anchor.clone(),
         additional_signatures: descriptor.additional_signatures.clone(),
@@ -3198,6 +3199,7 @@ fn descriptor_input_with_cache_encryption_option(
         bsc_pointer: descriptor.bsc_pointer.clone(),
         tone_spans: descriptor.tone_spans.clone(),
         tone_clock: descriptor.tone_clock.clone(),
+        tone_field: descriptor.tone_field.clone(),
         cache_encryption,
         // Carried across as they were: a repaint must not drop what the
         // record already says.
@@ -4477,6 +4479,7 @@ mod attestation_tests {
             bsc_pointer: None,
             tone_spans: Vec::new(),
             tone_clock: None,
+            tone_field: None,
             cache_encryption: None,
             chain_anchor: Some(vec![9; 8]),
             additional_signatures: Vec::new(),

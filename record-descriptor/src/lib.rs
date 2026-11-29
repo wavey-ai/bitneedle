@@ -294,6 +294,11 @@ pub const SEGMENT_COMPOSITION_COPYRIGHT: u8 = 40;
 /// artist_utf8, credits_len(u16be), credits_utf8)*`.
 pub const SEGMENT_TRACK_CREDITS: u8 = 41;
 
+/// Continuous background tone field for `toned-v3` (payload encoding code 3).
+/// Carries an `N × N` (`1..=64`) RGB background grid, `bits_per_pixel`,
+/// causal blue-noise feedback gain, gap lightness, and track-gap byte offsets.
+pub const SEGMENT_TONE_FIELD_MAP: u8 = 42;
+
 /// The draft-04 trailer: a single Archimedean spiral of two turns from the
 /// cut inner radius to the payload inner radius, and no locked groove.
 ///
@@ -393,6 +398,10 @@ pub const PAYLOAD_ENCODING_RGB_CODE: u8 = 0;
 pub const PAYLOAD_ENCODING_TONED_V1_CODE: u8 = 1;
 pub const PAYLOAD_ENCODING_TONED_V2: &str = "toned-v2";
 pub const PAYLOAD_ENCODING_TONED_V2_CODE: u8 = 2;
+pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
+pub const PAYLOAD_ENCODING_TONED_V3_CODE: u8 = 3;
+pub const TONE_FIELD_MAP_VERSION: u8 = 1;
+const TONE_FIELD_FLAG_RAW_8BIT: u8 = 0x01;
 
 pub const TONED_CARRIER_MAP_VERSION: u8 = 1;
 pub const TONED_ORDERING_BASE_PROXIMITY: u8 = 0;
@@ -760,6 +769,7 @@ fn cache_encryption_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<
     push_len_prefixed_string(&mut out, 15, descriptor.copyright_holder.as_deref());
     push_spiral_family_identity(&mut out, 16, &descriptor.spiral_family);
     push_tone_clock_identity(&mut out, 17, descriptor.tone_clock.as_ref())?;
+    push_tone_field_identity(&mut out, 18, descriptor.tone_field.as_ref())?;
     Ok(out)
 }
 
@@ -1087,6 +1097,7 @@ pub fn signed_descriptor_identity_bytes(descriptor: &RecordDescriptor) -> Result
     }
     push_spiral_family_identity(&mut out, 16, &descriptor.spiral_family);
     push_tone_clock_identity(&mut out, 17, descriptor.tone_clock.as_ref())?;
+    push_tone_field_identity(&mut out, 18, descriptor.tone_field.as_ref())?;
     Ok(out)
 }
 
@@ -1107,6 +1118,23 @@ fn push_tone_clock_identity(
         push_u32(
             out,
             u32::try_from(encoded.len()).context("tone clock map exceeds u32")?,
+        );
+        out.extend_from_slice(&encoded);
+    }
+    Ok(())
+}
+
+fn push_tone_field_identity(
+    out: &mut Vec<u8>,
+    tag: u8,
+    field: Option<&ToneFieldDescriptor>,
+) -> Result<()> {
+    if let Some(field) = field {
+        let encoded = encode_tone_field_map(field, None)?;
+        out.push(tag);
+        push_u32(
+            out,
+            u32::try_from(encoded.len()).context("tone field map exceeds u32")?,
         );
         out.extend_from_slice(&encoded);
     }
@@ -1780,6 +1808,10 @@ pub struct RecordDescriptor {
     /// The clockface for a toned-v2 groove; absent for every other encoding.
     #[serde(default)]
     pub tone_clock: Option<ToneClockDescriptor>,
+    /// The continuous background tone field for a toned-v3 groove; absent for
+    /// every other encoding.
+    #[serde(default)]
+    pub tone_field: Option<ToneFieldDescriptor>,
     pub cache_encryption: Option<CacheEncryptionDescriptor>,
     /// The on-chain anchor, written after pressing. BRD1 treats it as opaque
     /// bytes, and the chain defines the meaning of a chain reference.
@@ -2567,6 +2599,7 @@ pub fn payload_encoding_code(payload_encoding: &str) -> Result<u8> {
         PAYLOAD_ENCODING_RGB => Ok(PAYLOAD_ENCODING_RGB_CODE),
         PAYLOAD_ENCODING_TONED_V1 => Ok(PAYLOAD_ENCODING_TONED_V1_CODE),
         PAYLOAD_ENCODING_TONED_V2 => Ok(PAYLOAD_ENCODING_TONED_V2_CODE),
+        PAYLOAD_ENCODING_TONED_V3 => Ok(PAYLOAD_ENCODING_TONED_V3_CODE),
         other => bail!("unsupported canonical payload encoding {other}"),
     }
 }
@@ -2576,6 +2609,7 @@ pub fn payload_encoding_from_code(code: u8) -> Result<String> {
         PAYLOAD_ENCODING_RGB_CODE => Ok(PAYLOAD_ENCODING_RGB.to_string()),
         PAYLOAD_ENCODING_TONED_V1_CODE => Ok(PAYLOAD_ENCODING_TONED_V1.to_string()),
         PAYLOAD_ENCODING_TONED_V2_CODE => Ok(PAYLOAD_ENCODING_TONED_V2.to_string()),
+        PAYLOAD_ENCODING_TONED_V3_CODE => Ok(PAYLOAD_ENCODING_TONED_V3.to_string()),
         other => bail!("unknown payload encoding code {other}"),
     }
 }
@@ -3064,6 +3098,269 @@ pub fn decode_tone_clock_map(
     Ok(clock)
 }
 
+/// Wire descriptor carried by [`SEGMENT_TONE_FIELD_MAP`] (segment 42) for
+/// `toned-v3` continuous background field grooves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToneFieldDescriptor {
+    pub grid_size: u8,
+    pub bits_per_pixel: u8,
+    pub feedback_q8: u8,
+    pub gap_lightness_q8: u8,
+    #[serde(default)]
+    pub raw_8bit_cells: bool,
+    pub cells: Vec<[u8; 3]>,
+    #[serde(default)]
+    pub gap_switch_offsets: Vec<usize>,
+}
+
+pub fn tone_field_from_map(map: &ToneFieldDescriptor) -> record_groove::ToneField {
+    record_groove::ToneField {
+        grid_size: map.grid_size,
+        bits_per_pixel: u32::from(map.bits_per_pixel),
+        feedback_q8: map.feedback_q8,
+        gap_lightness_q8: map.gap_lightness_q8,
+        raw_8bit_cells: map.raw_8bit_cells,
+        cells: map.cells.clone(),
+        gap_switch_offsets: map.gap_switch_offsets.clone(),
+    }
+}
+
+pub fn tone_field_descriptor_from_field(field: &record_groove::ToneField) -> Result<ToneFieldDescriptor> {
+    field.validate()?;
+    Ok(ToneFieldDescriptor {
+        grid_size: field.grid_size,
+        bits_per_pixel: u8::try_from(field.bits_per_pixel)
+            .context("tone field bits_per_pixel exceeds u8")?,
+        feedback_q8: field.feedback_q8,
+        gap_lightness_q8: field.gap_lightness_q8,
+        raw_8bit_cells: field.raw_8bit_cells,
+        cells: field.cells.clone(),
+        gap_switch_offsets: field.gap_switch_offsets.clone(),
+    })
+}
+
+pub fn validate_tone_field(
+    field: &ToneFieldDescriptor,
+    expected_byte_length: Option<usize>,
+) -> Result<()> {
+    if !(record_groove::TONE_FIELD_MIN_GRID..=record_groove::TONE_FIELD_MAX_GRID)
+        .contains(&field.grid_size)
+    {
+        bail!(
+            "tone field grid_size must be between {} and {}, got {}",
+            record_groove::TONE_FIELD_MIN_GRID,
+            record_groove::TONE_FIELD_MAX_GRID,
+            field.grid_size
+        );
+    }
+    let expected_cells = usize::from(field.grid_size) * usize::from(field.grid_size);
+    if field.cells.len() != expected_cells {
+        bail!(
+            "tone field has {} cells for {}x{} grid (expected {expected_cells})",
+            field.cells.len(),
+            field.grid_size,
+            field.grid_size
+        );
+    }
+    if !(TONED_MIN_BITS_PER_PIXEL..=TONED_MAX_BITS_PER_PIXEL).contains(&field.bits_per_pixel) {
+        bail!(
+            "tone field bits_per_pixel must be between {TONED_MIN_BITS_PER_PIXEL} and {TONED_MAX_BITS_PER_PIXEL}"
+        );
+    }
+    if field.feedback_q8 > record_groove::TONE_FIELD_MAX_FEEDBACK_Q8 {
+        bail!(
+            "tone field feedback_q8 {} exceeds maximum {}",
+            field.feedback_q8,
+            record_groove::TONE_FIELD_MAX_FEEDBACK_Q8
+        );
+    }
+    if field.gap_switch_offsets.first() == Some(&0) {
+        bail!("tone field cannot switch to gap tone at byte offset zero");
+    }
+    for pair in field.gap_switch_offsets.windows(2) {
+        if pair[1] <= pair[0] {
+            bail!("tone field gap switch offsets must be strictly increasing");
+        }
+    }
+    if let (Some(total), Some(&last)) = (expected_byte_length, field.gap_switch_offsets.last()) {
+        if last >= total {
+            bail!("tone field gap switch offset {last} reaches or passes stream length {total}");
+        }
+    }
+    Ok(())
+}
+
+pub fn tone_field_pixel_count(field: &ToneFieldDescriptor, byte_length: usize) -> Result<usize> {
+    if !(TONED_MIN_BITS_PER_PIXEL..=TONED_MAX_BITS_PER_PIXEL).contains(&field.bits_per_pixel) {
+        bail!(
+            "tone field bits_per_pixel must be between {TONED_MIN_BITS_PER_PIXEL} and {TONED_MAX_BITS_PER_PIXEL}"
+        );
+    }
+    let bits = usize::from(field.bits_per_pixel);
+    Ok(byte_length.saturating_mul(8).div_ceil(bits))
+}
+
+pub fn encode_tone_field_map(
+    field: &ToneFieldDescriptor,
+    expected_byte_length: Option<usize>,
+) -> Result<Vec<u8>> {
+    validate_tone_field(field, expected_byte_length)?;
+    let mut out = Vec::with_capacity(16 + field.cells.len());
+    out.push(TONE_FIELD_MAP_VERSION);
+    out.push(field.bits_per_pixel);
+    out.push(field.feedback_q8);
+    out.push(field.gap_lightness_q8);
+    out.push(field.grid_size);
+    let flags = if field.raw_8bit_cells {
+        TONE_FIELD_FLAG_RAW_8BIT
+    } else {
+        0
+    };
+    out.push(flags);
+
+    let cell_bytes: Vec<u8> = if field.raw_8bit_cells {
+        let mut raw = Vec::with_capacity(field.cells.len() * 3);
+        for &c in &field.cells {
+            raw.extend_from_slice(&c);
+        }
+        raw
+    } else {
+        // 5-bit quantized scanline delta coding + Brotli compression (~500-650 B for 32x32)
+        let mut deltas = Vec::with_capacity(field.cells.len() * 3);
+        let mut prev = [0u8; 3];
+        for &c in &field.cells {
+            for ch in 0..3 {
+                let q = record_groove::quantize_5bit(c[ch]);
+                deltas.push(q.wrapping_sub(prev[ch]) & 31);
+                prev[ch] = q;
+            }
+        }
+        let mut compressed = Vec::new();
+        {
+            use std::io::Write;
+            let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 6, 20);
+            writer
+                .write_all(&deltas)
+                .context("failed to Brotli-compress tone field grid")?;
+        }
+        compressed
+    };
+    push_varuint(&mut out, cell_bytes.len() as u64);
+    out.extend_from_slice(&cell_bytes);
+
+    push_varuint(&mut out, field.gap_switch_offsets.len() as u64);
+    for &offset in &field.gap_switch_offsets {
+        push_varuint(
+            &mut out,
+            u64::try_from(offset).context("tone field gap switch offset exceeds u64")?,
+        );
+    }
+    Ok(out)
+}
+
+pub fn decode_tone_field_map(
+    bytes: &[u8],
+    expected_byte_length: Option<usize>,
+) -> Result<ToneFieldDescriptor> {
+    let mut cursor = ByteCursor::new(bytes);
+    let version = cursor.read_u8("tone field map version")?;
+    if version != TONE_FIELD_MAP_VERSION {
+        bail!("unsupported tone field map version {version}");
+    }
+    let bits_per_pixel = cursor.read_u8("tone field bits per pixel")?;
+    let feedback_q8 = cursor.read_u8("tone field feedback")?;
+    let gap_lightness_q8 = cursor.read_u8("tone field gap lightness")?;
+    let grid_size = cursor.read_u8("tone field grid size")?;
+    let flags = cursor.read_u8("tone field flags")?;
+    if flags & !TONE_FIELD_FLAG_RAW_8BIT != 0 {
+        bail!("tone field map carries unknown flags 0x{flags:02x}");
+    }
+    let raw_8bit_cells = (flags & TONE_FIELD_FLAG_RAW_8BIT) != 0;
+    if !(record_groove::TONE_FIELD_MIN_GRID..=record_groove::TONE_FIELD_MAX_GRID)
+        .contains(&grid_size)
+    {
+        bail!("tone field grid_size {grid_size} is out of range");
+    }
+    let cell_count = usize::from(grid_size) * usize::from(grid_size);
+    let expected_raw_len = cell_count * 3;
+    let payload_len = usize::try_from(cursor.read_varuint("tone field cell byte length")?)
+        .context("tone field cell length exceeds usize")?;
+    let cell_payload = cursor.read_slice(payload_len, "tone field cells")?;
+
+    let cells = if raw_8bit_cells {
+        if cell_payload.len() != expected_raw_len {
+            bail!(
+                "raw tone field has {} bytes, expected {expected_raw_len}",
+                cell_payload.len()
+            );
+        }
+        cell_payload
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect()
+    } else {
+        use std::io::Read;
+        let mut decompressed = Vec::with_capacity(expected_raw_len);
+        let mut reader = brotli::Decompressor::new(cell_payload, 4096)
+            .take((expected_raw_len + 1) as u64);
+        reader
+            .read_to_end(&mut decompressed)
+            .context("failed to decompress Brotli tone field grid")?;
+        if decompressed.len() != expected_raw_len {
+            bail!(
+                "decompressed tone field has {} bytes, expected {expected_raw_len}",
+                decompressed.len()
+            );
+        }
+        let mut cells = Vec::with_capacity(cell_count);
+        let mut prev = [0u8; 3];
+        for chunk in decompressed.chunks_exact(3) {
+            let mut rgb = [0u8; 3];
+            for ch in 0..3 {
+                if chunk[ch] > 31 {
+                    bail!("tone field 5-bit delta {} exceeds 31", chunk[ch]);
+                }
+                let q = prev[ch].wrapping_add(chunk[ch]) & 31;
+                prev[ch] = q;
+                rgb[ch] = record_groove::dequantize_5bit(q);
+            }
+            cells.push(rgb);
+        }
+        cells
+    };
+
+    let switch_count = usize::try_from(cursor.read_varuint("tone field gap switch count")?)
+        .context("tone field gap switch count exceeds usize")?;
+    if switch_count > 65_536 {
+        bail!("tone field gap switch count {switch_count} exceeds limit");
+    }
+    let mut gap_switch_offsets = Vec::with_capacity(switch_count);
+    for _ in 0..switch_count {
+        let offset = usize::try_from(cursor.read_varuint("tone field gap switch offset")?)
+            .context("tone field gap switch offset exceeds usize")?;
+        gap_switch_offsets.push(offset);
+    }
+    if cursor.remaining() != 0 {
+        bail!(
+            "tone field map contains {} trailing bytes",
+            cursor.remaining()
+        );
+    }
+
+    let field = ToneFieldDescriptor {
+        grid_size,
+        bits_per_pixel,
+        feedback_q8,
+        gap_lightness_q8,
+        raw_8bit_cells,
+        cells,
+        gap_switch_offsets,
+    };
+    validate_tone_field(&field, expected_byte_length)?;
+    Ok(field)
+}
+
 fn push_varuint(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let mut byte = (value & 0x7f) as u8;
@@ -3147,6 +3444,7 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
     let mut bsc_pointer = None;
     let mut tone_spans = None;
     let mut tone_clock = None;
+    let mut tone_field = None;
     let mut cache_encryption = None;
     let mut chain_anchor = None;
     let mut additional_signatures = None;
@@ -3460,6 +3758,13 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
                     "track credits",
                 )?;
             }
+            SEGMENT_TONE_FIELD_MAP => {
+                assign_once(
+                    &mut tone_field,
+                    decode_tone_field_map(payload, None)?,
+                    "tone field map",
+                )?;
+            }
             // This build skips a segment type that it does not know.
             //
             // A segment is type-length-value, so a skip is exact. The
@@ -3510,6 +3815,9 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
             if tone_clock.is_some() {
                 bail!("rgb payload encoding must not include a tone clock map");
             }
+            if tone_field.is_some() {
+                bail!("rgb payload encoding must not include a tone field map");
+            }
         }
         PAYLOAD_ENCODING_TONED_V1 => {
             if tone_spans.is_empty() {
@@ -3518,16 +3826,34 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
             if tone_clock.is_some() {
                 bail!("toned-v1 payload encoding must not include a tone clock map");
             }
+            if tone_field.is_some() {
+                bail!("toned-v1 payload encoding must not include a tone field map");
+            }
             resolve_tone_spans(&tone_spans, Some(stream_byte_length))?;
         }
         PAYLOAD_ENCODING_TONED_V2 => {
             if !tone_spans.is_empty() {
                 bail!("toned-v2 payload encoding must not include a toned carrier map");
             }
+            if tone_field.is_some() {
+                bail!("toned-v2 payload encoding must not include a tone field map");
+            }
             let clock = tone_clock
                 .as_ref()
                 .context("toned-v2 payload encoding requires a tone clock map")?;
             validate_tone_clock(clock, Some(stream_byte_length))?;
+        }
+        PAYLOAD_ENCODING_TONED_V3 => {
+            if !tone_spans.is_empty() {
+                bail!("toned-v3 payload encoding must not include a toned carrier map");
+            }
+            if tone_clock.is_some() {
+                bail!("toned-v3 payload encoding must not include a tone clock map");
+            }
+            let field = tone_field
+                .as_ref()
+                .context("toned-v3 payload encoding requires a tone field map")?;
+            validate_tone_field(field, Some(stream_byte_length))?;
         }
         other => bail!("unsupported canonical payload encoding {other}"),
     }
@@ -3557,6 +3883,7 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
         bsc_pointer,
         tone_spans,
         tone_clock,
+        tone_field,
         cache_encryption,
         chain_anchor,
         additional_signatures: additional_signatures.unwrap_or_default(),
@@ -3630,6 +3957,19 @@ impl<'a> ByteCursor<'a> {
             .with_context(|| format!("{label} is truncated"))?;
         self.offset += 1;
         Ok(value)
+    }
+
+    fn read_slice(&mut self, len: usize, label: &str) -> Result<&'a [u8]> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .with_context(|| format!("{label} offset overflow"))?;
+        let slice = self
+            .bytes
+            .get(self.offset..end)
+            .with_context(|| format!("{label} is truncated"))?;
+        self.offset = end;
+        Ok(slice)
     }
 
     fn read_rgb(&mut self, label: &str) -> Result<[u8; 3]> {
@@ -3821,6 +4161,7 @@ mod tests {
             bsc_pointer: Some(vec![1, 2, 3, 4]),
             tone_spans: Vec::new(),
             tone_clock: None,
+            tone_field: None,
             cache_encryption: Some(CacheEncryptionDescriptor {
                 version: CACHE_ENCRYPTION_DESCRIPTOR_VERSION,
                 algorithm: CacheEncryptionAlgorithm::XChaCha20Poly1305,
@@ -4023,10 +4364,12 @@ mod tests {
         assert_eq!(payload_encoding_code("rgb").unwrap(), 0);
         assert_eq!(payload_encoding_code("toned-v1").unwrap(), 1);
         assert_eq!(payload_encoding_code("toned-v2").unwrap(), 2);
+        assert_eq!(payload_encoding_code("toned-v3").unwrap(), 3);
         assert_eq!(payload_encoding_from_code(0).unwrap(), "rgb");
         assert_eq!(payload_encoding_from_code(1).unwrap(), "toned-v1");
         assert_eq!(payload_encoding_from_code(2).unwrap(), "toned-v2");
-        assert!(payload_encoding_from_code(3).is_err());
+        assert_eq!(payload_encoding_from_code(3).unwrap(), "toned-v3");
+        assert!(payload_encoding_from_code(4).is_err());
     }
 
     #[test]
@@ -4198,6 +4541,51 @@ mod tests {
         assert!(!clock.has_rings());
         // And it re-encodes to exactly the bytes it came from.
         assert_eq!(encode_tone_clock_map(&clock, None).unwrap(), bytes);
+    }
+
+    #[test]
+    fn tone_field_map_round_trips() {
+        // 32x32 Brotli-compressed 5-bit field
+        let cells: Vec<[u8; 3]> = (0..1024)
+            .map(|i| {
+                let q = |v: usize| record_groove::dequantize_5bit(record_groove::quantize_5bit((v & 255) as u8));
+                [q(i * 3), q(i * 5 + 40), q(i * 7 + 90)]
+            })
+            .collect();
+        let field = ToneFieldDescriptor {
+            grid_size: 32,
+            bits_per_pixel: 16,
+            feedback_q8: 168,
+            gap_lightness_q8: 24,
+            raw_8bit_cells: false,
+            cells,
+            gap_switch_offsets: vec![40_000, 42_500],
+        };
+        let encoded = encode_tone_field_map(&field, Some(100_000)).unwrap();
+        let decoded = decode_tone_field_map(&encoded, Some(100_000)).unwrap();
+        assert_eq!(decoded, field);
+        assert!(decode_tone_field_map(&encoded, Some(42_000)).is_err());
+
+        // 1x1 raw 8-bit solid field
+        let solid = ToneFieldDescriptor {
+            grid_size: 1,
+            bits_per_pixel: 18,
+            feedback_q8: 168,
+            gap_lightness_q8: 0,
+            raw_8bit_cells: true,
+            cells: vec![[255, 37, 130]],
+            gap_switch_offsets: vec![],
+        };
+        let solid_bytes = encode_tone_field_map(&solid, Some(50_000)).unwrap();
+        assert_eq!(decode_tone_field_map(&solid_bytes, Some(50_000)).unwrap(), solid);
+
+        let plain = test_descriptor(vec![0xAA; 32]);
+        let mut fielded = plain.clone();
+        fielded.tone_field = Some(solid);
+        assert_ne!(
+            signed_descriptor_identity_bytes(&plain).unwrap(),
+            signed_descriptor_identity_bytes(&fielded).unwrap()
+        );
     }
 
     #[test]

@@ -23,6 +23,13 @@ fn live_groove_pixels(
                 .context("toned-v2 record has no tone clock")?,
             descriptor.stream_byte_length,
         )?,
+        record_descriptor::PAYLOAD_ENCODING_TONED_V3 => record_descriptor::tone_field_pixel_count(
+            descriptor
+                .tone_field
+                .as_ref()
+                .context("toned-v3 record has no tone field")?,
+            descriptor.stream_byte_length,
+        )?,
         other => bail!("unsupported sidecar payload encoding: {other}"),
     };
     let mask = record_core::build_spiral_mask_at(
