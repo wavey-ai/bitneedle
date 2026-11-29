@@ -71,7 +71,7 @@ pub const PRESSED_LEAD_OUT_MIN_TURNS: f64 = 1.0;
 /// a 12". The lock is at the lower limit, so the land is as narrow as the
 /// standard permits.
 fn finishing_groove_radius_mm(record_profile: &str) -> f64 {
-    if record_profile.starts_with("single45") {
+    if record_profile.trim().to_ascii_lowercase().starts_with("single45") {
         48.2
     } else {
         52.8
@@ -1565,6 +1565,9 @@ pub fn trace_record_spiral_with_family(
     trace_inner_radius: f64,
 ) -> Result<(Vec<u8>, Vec<usize>, f64, f64)> {
     family.validate()?;
+    if !(pixel_gap.is_finite() && pixel_gap > 0.0) {
+        bail!("spiral pixel_gap must be finite and positive");
+    }
 
     let center_x = width as f64 / 2.0;
     let center_y = height as f64 / 2.0;
@@ -2553,7 +2556,10 @@ pub fn lead_out_traced_byte_capacity(
         LEAD_OUT_REVISION,
     )?;
 
-    Ok(u32::try_from(trace.indices.len() / 2).unwrap_or(u32::MAX))
+    let bytes = (trace.indices.len() as u64)
+        .saturating_mul(u64::from(METADATA_GRAYSCALE_BITS_PER_PIXEL))
+        / 8;
+    Ok(u32::try_from(bytes).unwrap_or(u32::MAX))
 }
 
 /// The lead-out as one continuous groove, in trace order.
@@ -2970,7 +2976,11 @@ pub fn build_spiral_mask_at(
     // lead-out reserve, so the mask addresses down to the programme floor, not
     // the registered payload edge. A renderer and a reader that disagree on
     // this bound disagree on the last bytes of the stream.
-    let inner = programme_inner_radius_at(record_profile, revision)?;
+    let inner = if label_radius.is_some() || label_clearance.is_some() {
+        g.label_radius + g.label_clearance
+    } else {
+        programme_inner_radius_at(record_profile, revision)?
+    };
 
     let (occupied, traced, cx, cy) = trace_record_spiral_with_family(
         width,
@@ -3751,7 +3761,7 @@ pub fn validate_track_listing_metadata(metadata: &RecordStreamMetadata) -> Resul
         }
     }
 
-    let is_playable_revolution: Vec<bool> = metadata
+    let is_gap_entry: Vec<bool> = metadata
         .payload_entries
         .iter()
         .map(|entry| {
@@ -3761,17 +3771,50 @@ pub fn validate_track_listing_metadata(metadata: &RecordStreamMetadata) -> Resul
                 .map(|descriptor| {
                     descriptor
                         .container
-                        .eq_ignore_ascii_case(PAYLOAD_CONTAINER_ECDC)
-                        || descriptor
-                            .container
-                            .eq_ignore_ascii_case(PAYLOAD_CONTAINER_MOSS_NANO)
+                        .eq_ignore_ascii_case(PAYLOAD_CONTAINER_GAP)
                 })
                 .unwrap_or(false)
         })
         .collect();
 
+    let is_playable_revolution: Vec<bool> = metadata
+        .payload_entries
+        .iter()
+        .enumerate()
+        .map(|(idx, entry)| {
+            is_gap_entry[idx]
+                || metadata
+                    .payload_descriptors
+                    .get(entry.payload_descriptor_index as usize)
+                    .map(|descriptor| {
+                        descriptor
+                            .container
+                            .eq_ignore_ascii_case(PAYLOAD_CONTAINER_ECDC)
+                            || descriptor
+                                .container
+                                .eq_ignore_ascii_case(PAYLOAD_CONTAINER_MOSS_NANO)
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+
     if !is_playable_revolution.iter().any(|&playable| playable) {
         return Ok(());
+    }
+
+    for (track_index, track) in metadata.tracks.iter().enumerate() {
+        let end = track
+            .first_revolution_index
+            .saturating_add(track.revolution_count)
+            .min(is_gap_entry.len());
+        for entry_index in track.first_revolution_index..end {
+            if is_gap_entry[entry_index] {
+                bail!(
+                    "track {track_index} (\"{}\") covers GAP silence entry {entry_index}",
+                    track.title
+                );
+            }
+        }
     }
 
     let ranges: Vec<crate::tracks::TrackRange> = metadata
@@ -3811,7 +3854,7 @@ pub fn inspect_record_stream(document: &RecordStream) -> Result<RecordStreamInsp
 
     Ok(RecordStreamInspection {
         format: "bitneedle-record-stream",
-        version: 1,
+        version: document.metadata.version,
         encrypted: document.metadata.encrypted,
         metadata_byte_length: document.metadata_bytes.len(),
         payload_byte_length,
@@ -4232,6 +4275,9 @@ pub fn build_programme_map(
     record_profile: Option<&str>,
 ) -> Result<ProgrammeMap> {
     let metadata = &document.metadata;
+    if metadata.encrypted {
+        bail!("cannot build programme map from an encrypted record stream; decrypt chunks first");
+    }
     let resolved = resolve_payload_entries(
         &metadata.payload_entries,
         metadata.payload_descriptors.len(),
@@ -4397,6 +4443,28 @@ pub fn build_programme_map(
                             entry.index
                         )
                     })?;
+                if let Some(ProgrammeRegion {
+                    kind:
+                        ProgrammeRegionKind::Gap {
+                            after_track_number: previous_after,
+                        },
+                    end_sample: region_end,
+                    sample_count,
+                    radial_end_normalized: region_radial_end,
+                    byte_fraction_end: region_byte_end,
+                    ..
+                }) = regions.last_mut()
+                {
+                    if *previous_after == after_track_number {
+                        *region_end = end_sample;
+                        *sample_count = sample_count
+                            .checked_add(samples)
+                            .context("gap region sample count overflow")?;
+                        *region_radial_end = radial_end_normalized;
+                        *region_byte_end = byte_fraction_end;
+                        continue;
+                    }
+                }
                 regions.push(ProgrammeRegion {
                     kind: ProgrammeRegionKind::Gap { after_track_number },
                     start_sample,

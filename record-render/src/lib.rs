@@ -91,6 +91,16 @@ pub struct RenderOptions {
     pub header_label: Option<String>,
     pub header_copyright_year: Option<u16>,
     pub header_copyright_holder: Option<String>,
+    pub header_composition_copyright_year: Option<u16>,
+    pub header_composition_copyright_holder: Option<String>,
+    pub header_playback_rpm: Option<f64>,
+    pub header_side: Option<String>,
+    pub header_disc_number: Option<u8>,
+    pub header_disc_count: Option<u8>,
+    pub header_set_id: Option<String>,
+    pub header_centre_hole: Option<String>,
+    pub header_matrix_number: Option<String>,
+    pub header_track_credits: Option<Vec<record_descriptor::TrackCredit>>,
     pub header_artwork_credit: Option<String>,
     pub header_license: Option<String>,
     pub header_canonical_url: Option<String>,
@@ -284,6 +294,18 @@ fn resolve_spiral_family(render_options: &RenderOptions) -> Result<SpiralFamily>
             }
             if render_options.fire_placement.is_some() {
                 bail!("firePlacement is only meaningful for the variPitch spiral family");
+            }
+            if render_options.fire_depth.is_some() {
+                bail!("fireDepth is only meaningful for the variPitch spiral family");
+            }
+            if render_options.wave_one_cycles.is_some()
+                || render_options.wave_two_cycles.is_some()
+                || render_options.wave_balance.is_some()
+                || render_options.dither_frequency.is_some()
+                || render_options.aura_width.is_some()
+                || render_options.fire_cycles.is_some()
+            {
+                bail!("vari-pitch tuning options are only meaningful for the variPitch spiral family");
             }
             SpiralFamily::Archimedean
         }
@@ -759,7 +781,7 @@ pub fn render_empty_groove_record_to_png(
         b_value,
         &SpiralFamily::Archimedean,
         &normalized_profile,
-        true,
+        false,
     )?;
     let mut rgba = vec![0_u8; RECORD_WIDTH * RECORD_HEIGHT * 4];
 
@@ -1189,6 +1211,7 @@ fn count_spiral_mask_pixels(
     family: &SpiralFamily,
     record_profile: &str,
     span_fraction: f64,
+    clockwise: bool,
 ) -> Result<usize> {
     let geometry = describe_record_profile(record_profile)?;
     let payload_outer = payload_outer_radius(&geometry);
@@ -1199,7 +1222,7 @@ fn count_spiral_mask_pixels(
     // The same walk the mask is painted from, thinned the same way, so the fit
     // counts exactly the pixels the cut can address. Every pixel thinning saves
     // is a pixel the fit can spend on another turn.
-    let (_, mut ordered, _, _) = trace_record_spiral(
+    let (_, ordered, _, _) = trace_record_spiral(
         width,
         height,
         b_value,
@@ -1207,7 +1230,7 @@ fn count_spiral_mask_pixels(
         None,
         DEFAULT_START_ANGLE,
         1.0,
-        false,
+        clockwise,
         payload_outer as f64,
         0.0,
     )?;
@@ -1293,6 +1316,7 @@ fn evaluate_spiral_fit(
     record_profile: &str,
     span_fraction: f64,
     b_value: f64,
+    clockwise: bool,
 ) -> Result<FitCandidate> {
     let addressable_pixel_count = count_spiral_mask_pixels(
         width,
@@ -1301,6 +1325,7 @@ fn evaluate_spiral_fit(
         family,
         record_profile,
         span_fraction,
+        clockwise,
     )?;
 
     Ok(FitCandidate {
@@ -1322,6 +1347,7 @@ fn find_optimal_b(
     growth_factor: f64,
     max_expansions: usize,
     max_binary_iterations: usize,
+    clockwise: bool,
 ) -> Result<FitCandidate> {
     let start_b = initial_b.unwrap_or(find_b_for_partial_arc(
         track_pixel_count,
@@ -1337,6 +1363,7 @@ fn find_optimal_b(
         record_profile,
         span_fraction,
         start_b,
+        clockwise,
     )?;
     let mut best = start.clone();
 
@@ -1375,6 +1402,7 @@ fn find_optimal_b(
             record_profile,
             span_fraction,
             low_b,
+            clockwise,
         )?;
         high = evaluate_spiral_fit(
             width,
@@ -1384,6 +1412,7 @@ fn find_optimal_b(
             record_profile,
             span_fraction,
             high_b,
+            clockwise,
         )?;
         update_best(&low);
         update_best(&high);
@@ -1427,6 +1456,7 @@ fn find_optimal_b(
             record_profile,
             span_fraction,
             mid_b,
+            clockwise,
         )?;
         update_best(&mid);
 
@@ -1464,6 +1494,7 @@ fn find_exact_fit_b(
     max_expansions: usize,
     max_binary_iterations: usize,
     final_sweep_steps: usize,
+    clockwise: bool,
 ) -> Result<FitResult> {
     let seed_b = initial_b.unwrap_or(
         find_optimal_b(
@@ -1477,6 +1508,7 @@ fn find_exact_fit_b(
             growth_factor,
             max_expansions,
             max_binary_iterations.min(48),
+            clockwise,
         )?
         .b_value,
     );
@@ -1489,6 +1521,7 @@ fn find_exact_fit_b(
         record_profile,
         span_fraction,
         seed_b,
+        clockwise,
     )?;
     let mut low_b = seed_b;
     let mut high_b = seed_b;
@@ -1527,6 +1560,7 @@ fn find_exact_fit_b(
             record_profile,
             span_fraction,
             low_b,
+            clockwise,
         )?;
         high = evaluate_spiral_fit(
             width,
@@ -1536,6 +1570,7 @@ fn find_exact_fit_b(
             record_profile,
             span_fraction,
             high_b,
+            clockwise,
         )?;
         update_best(&low);
         update_best(&high);
@@ -1586,6 +1621,7 @@ fn find_exact_fit_b(
             record_profile,
             span_fraction,
             mid_b,
+            clockwise,
         )?;
         update_best(&mid);
 
@@ -1621,6 +1657,7 @@ fn find_exact_fit_b(
                 record_profile,
                 span_fraction,
                 b_value,
+                clockwise,
             )?;
             update_best(&rendered);
 
@@ -1737,6 +1774,7 @@ fn solve_cut(
     _requested_span_fraction: f64,
     requested_separation_px: Option<f64>,
     pitch_seed: u64,
+    clockwise: bool,
 ) -> Result<CutFit> {
     let geometry = describe_record_profile(record_profile)?;
 
@@ -1756,6 +1794,7 @@ fn solve_cut(
                 record_profile,
                 span,
                 None,
+                clockwise,
             )?;
             return Ok(CutFit {
                 span_fraction: span,
@@ -1764,22 +1803,7 @@ fn solve_cut(
         }
     }
 
-    // Fit the pitch to the band, not the band to the pitch.
-    //
-    // The programme runs from the rim down to the point that still leaves the
-    // run-out its room and the silent-groove turns the carriers need; that
-    // reserve is the inner edge here. A spiral's arc is `(R_out^2 - R_in^2) /
-    // 2b`, so the pitch that just reaches the reserve is solved, not searched.
-    // It is then clamped hard: a short programme may not spread past
-    // `MAX_PROGRAMME_TURN_SEPARATION_PX` — the band it does not use becomes
-    // silent groove — and a long one may not pack below
-    // `MIN_TURN_SEPARATION_PX`, where the side simply cannot hold it and the
-    // renderer says so.
     let outer = payload_outer_radius(&geometry) as f64;
-    // The reserve is the lead-out a filled side keeps: the lock, a quarter turn
-    // of run-out, and the two silent-groove turns the sidecar carriers need. It
-    // follows from the profile alone, so the fit and the painted lead-out
-    // cannot disagree about where the programme may stop.
     let reserve_inner = record_core::programme_floor_radius(record_profile)?.min(outer - 1.0);
 
     let pixels = track_pixel_count.max(1) as f64;
@@ -1789,26 +1813,12 @@ fn solve_cut(
     let b_cap = record_core::MAX_PROGRAMME_TURN_SEPARATION_PX / (2.0 * PI);
     let mut b = b_natural.clamp(b_floor, b_cap);
 
-    // Pitch variation: a programme that would spread past the ceiling is held
-    // at the ceiling, and the pitch it is actually cut at is walked down by a
-    // seeded fraction. Two releases of the same length would otherwise cut an
-    // identical spiral, pixel for pixel. The walk is a single scalar for the
-    // whole record, so the groove stays uniform and the artwork under it stays
-    // visible. A programme that reaches the reserve is left alone: its pitch is
-    // what puts it on the reserve, and moving it would move the end of the
-    // programme. The reader reads `b` back from the prefix, so it retraces
-    // whatever this chose without needing the seed; a re-press with the same
-    // release id seeds identically.
     if b_natural >= b_cap {
         let factor = PITCH_VARIATION_MIN_FACTOR
             + (1.0 - PITCH_VARIATION_MIN_FACTOR) * seeded_unit(pitch_seed);
         b = (b * factor).clamp(b_floor, b_cap);
     }
 
-    // If even the whole band at this pitch cannot hold the programme, the pitch
-    // must be finer — which packs more pixels into the same band. Take the
-    // coarsest pitch that still holds it, so the programme breathes as much as
-    // it can; if even the floor cannot, the side is too small.
     let capacity = |b: f64| -> Result<usize> {
         Ok(evaluate_spiral_fit(
             width,
@@ -1818,6 +1828,7 @@ fn solve_cut(
             record_profile,
             1.0,
             b,
+            clockwise,
         )?
         .addressable_pixel_count)
     };
@@ -1839,8 +1850,15 @@ fn solve_cut(
     }
 
     // The pitch is the promise and is now held fixed; the depth is what moves.
-    let (span_fraction, fit) =
-        fit_span_at_pitch(width, height, track_pixel_count, family, record_profile, b)?;
+    let (span_fraction, fit) = fit_span_at_pitch(
+        width,
+        height,
+        track_pixel_count,
+        family,
+        record_profile,
+        b,
+        clockwise,
+    )?;
 
     Ok(CutFit { span_fraction, fit })
 }
@@ -1853,6 +1871,7 @@ fn resolve_groove_span_fraction(render_options: &RenderOptions) -> Result<f64> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_exact_fit_with_coverage(
     width: usize,
     height: usize,
@@ -1861,6 +1880,7 @@ fn find_exact_fit_with_coverage(
     record_profile: &str,
     span_fraction: f64,
     initial_b: Option<f64>,
+    clockwise: bool,
 ) -> Result<FitResult> {
     find_exact_fit_b(
         width,
@@ -1874,18 +1894,16 @@ fn find_exact_fit_with_coverage(
         48,
         64,
         1024,
+        clockwise,
     )
 }
 
 /// Fit the span at a fixed pitch, so the pitch clamp is a hard bound.
 ///
-/// The density floor and ceiling are promises about the picture; a search that
-/// is allowed to move `b` will quietly break them to make the arithmetic come
-/// out. Here `b` is fixed — the caller has already solved and clamped it — and
-/// only the depth is searched, to the first span whose addressable count
-/// reaches the programme. A programme that cannot reach it even at the full
-/// band does not fit this side, and that is returned as an error rather than
-/// packed below the floor.
+/// Because `b_value` is fixed, the traced spiral is invariant across every
+/// candidate `span_fraction`. We trace once, collect the pixel distances inside
+/// `payload_outer_radius`, and binary-search `span_fraction` against those
+/// precomputed radii instead of re-tracing 49 times.
 fn fit_span_at_pitch(
     width: usize,
     height: usize,
@@ -1893,65 +1911,97 @@ fn fit_span_at_pitch(
     family: &SpiralFamily,
     record_profile: &str,
     b_value: f64,
+    clockwise: bool,
 ) -> Result<(f64, FitResult)> {
-    let at_full = evaluate_spiral_fit(
+    let geometry = describe_record_profile(record_profile)?;
+    let payload_outer = payload_outer_radius(&geometry) as f64;
+    let center_x = width as f64 / 2.0;
+    let center_y = height as f64 / 2.0;
+
+    let (_, ordered, _, _) = trace_record_spiral(
         width,
         height,
-        track_pixel_count,
-        family,
-        record_profile,
-        1.0,
         b_value,
+        family,
+        None,
+        DEFAULT_START_ANGLE,
+        1.0,
+        clockwise,
+        payload_outer,
+        0.0,
     )?;
-    if at_full.addressable_pixel_count < track_pixel_count {
+
+    let mut distances: Vec<f64> = Vec::with_capacity(ordered.len());
+    for &pixel_index in &ordered {
+        let x = (pixel_index % width) as f64;
+        let y = (pixel_index / width) as f64;
+        let dx = x - center_x;
+        let dy = y - center_y;
+        let distance = (dx * dx + dy * dy).sqrt();
+        if distance < payload_outer {
+            distances.push(distance);
+        }
+    }
+
+    let count_for_span = |span: f64| -> Result<usize> {
+        let inner = cut_inner_radius(&geometry, span)? as f64;
+        Ok(distances.iter().filter(|&&d| d > inner).count())
+    };
+
+    let full_count = count_for_span(1.0)?;
+    if full_count < track_pixel_count {
         bail!(
             "the programme does not fit this record profile at the fixed pitch: \
              b={b_value:.5} ({:.2} px/turn) holds {} of {} px over the whole band",
             2.0 * PI * b_value,
-            at_full.addressable_pixel_count,
+            full_count,
             track_pixel_count
         );
     }
 
     let mut low = 1e-6_f64;
     let mut high = 1.0_f64;
-    let mut best = at_full;
+    let mut best_count = full_count;
     for _ in 0..48 {
         let mid = 0.5 * (low + high);
-        let candidate = evaluate_spiral_fit(
-            width,
-            height,
-            track_pixel_count,
-            family,
-            record_profile,
-            mid,
-            b_value,
-        )?;
-        if candidate.addressable_pixel_count >= track_pixel_count {
+        let count = count_for_span(mid)?;
+        if count >= track_pixel_count {
             high = mid;
-            best = candidate;
+            best_count = count;
         } else {
             low = mid;
         }
     }
 
-    let exact = best.addressable_pixel_count == track_pixel_count;
+    let exact = best_count == track_pixel_count;
     Ok((high, FitResult { b_value, exact }))
 }
 
 /// The trailer's tone, as the caller gave it.
 ///
-/// [`record_groove::normalized_hex_color`] falls back to white, so an
-/// unparseable colour returns `None` rather than a white ring.
+/// Validates hex strictly so an unparseable colour returns `None` rather than
+/// falling back to a white ring.
 fn run_out_tone(render_options: &RenderOptions) -> Option<[u8; 3]> {
     let raw = render_options.run_out_tone_color.as_deref()?.trim();
     if raw.is_empty() {
         return None;
     }
-    let hex = record_groove::normalized_hex_color(Some(raw));
-    let channel = |range: std::ops::Range<usize>| u8::from_str_radix(&hex[range], 16).ok();
-
-    Some([channel(1..3)?, channel(3..5)?, channel(5..7)?])
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    match hex.len() {
+        6 if hex.bytes().all(|b| b.is_ascii_hexdigit()) => Some([
+            u8::from_str_radix(&hex[0..2], 16).ok()?,
+            u8::from_str_radix(&hex[2..4], 16).ok()?,
+            u8::from_str_radix(&hex[4..6], 16).ok()?,
+        ]),
+        3 if hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            let expand = |i: usize| {
+                let nibble = u8::from_str_radix(&hex[i..i + 1], 16).ok()?;
+                Some((nibble << 4) | nibble)
+            };
+            Some([expand(0)?, expand(1)?, expand(2)?])
+        }
+        _ => None,
+    }
 }
 
 /// Paint a band in the record's own colour: each pixel in the tone of the
@@ -2134,9 +2184,9 @@ fn paint_label_reference(
 
             let at = (y * width + x) * 4;
             let (rgb, alpha) = if radius <= spindle {
-                ([0x00, 0x00, 0x00], 255)
-            } else if knockout.is_some_and(|value| radius <= value) {
                 ([0x00, 0x00, 0x00], 0)
+            } else if knockout.is_some_and(|value| radius <= value) {
+                ([0xc8, 0xc4, 0xbc], 255)
             } else if dink.is_some_and(|value| radius <= value) {
                 ([0x1a, 0x18, 0x1c], 255)
             } else {
@@ -2612,12 +2662,12 @@ fn programme_bridge(
     target: usize,
     cut_inner_radius: i32,
 ) -> Vec<usize> {
-    // The canvas is square: the centre is half its width on both axes.
+    // Match `build_spiral_mask` coordinate convention (integer pixel coords minus centre).
     let centre = width as f64 / 2.0;
     let at = |pixel: usize| {
         (
-            (pixel % width) as f64 + 0.5 - centre,
-            (pixel / width) as f64 + 0.5 - centre,
+            (pixel % width) as f64 - centre,
+            (pixel / width) as f64 - centre,
         )
     };
     let (tx, ty) = at(target);
@@ -2763,7 +2813,8 @@ fn validate_spiral_renderable(
             track_pixel_count.saturating_sub(max_track_pixel_count_perceptible);
     }
 
-    let suggested_padding_track_pixels = rendered.pixels_remaining.saturating_neg() as usize;
+    let suggested_padding_track_pixels =
+        rendered.pixels_remaining.saturating_neg().max(0) as usize;
     let suggested_padding_seconds = estimate_duration_for_pixel_delta(
         duration_seconds,
         track_pixel_count,
@@ -2995,6 +3046,7 @@ fn render_payload_codes_to_transparent_spiral(
 
     let spiral_family = resolve_spiral_family(render_options)?;
     let pitch_seed = pitch_variation_seed_from_options(render_options);
+    let spiral_clockwise = render_options.spiral_clockwise.unwrap_or(false);
     let cut = solve_cut(
         RECORD_WIDTH,
         RECORD_HEIGHT,
@@ -3004,6 +3056,7 @@ fn render_payload_codes_to_transparent_spiral(
         resolve_groove_span_fraction(render_options)?,
         render_options.turn_separation_px,
         pitch_seed,
+        spiral_clockwise,
     )?;
     let CutFit {
         span_fraction: groove_span_fraction,
@@ -3019,6 +3072,55 @@ fn render_payload_codes_to_transparent_spiral(
         .as_deref()
         .map(record_descriptor::CacheEncryptionDescriptor::from_secret_base64url)
         .transpose()?;
+
+    let playback_rpm_centi = render_options
+        .header_playback_rpm
+        .map(record_descriptor::rpm_to_centi)
+        .transpose()?;
+    let side_topology = match render_options
+        .header_side
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(side) => {
+            let set_id = render_options
+                .header_set_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(record_descriptor::release_id_to_bytes)
+                .transpose()?;
+            Some(record_descriptor::SideTopology {
+                side: side.to_string(),
+                disc_number: render_options.header_disc_number.unwrap_or(1).max(1),
+                disc_count: render_options.header_disc_count.unwrap_or(0),
+                set_id,
+            })
+        }
+        None => None,
+    };
+    let centre_hole = render_options
+        .header_centre_hole
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(record_descriptor::CentreHoleKind::parse_str)
+        .transpose()?;
+    let composition_copyright = match (
+        render_options.header_composition_copyright_year,
+        render_options
+            .header_composition_copyright_holder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(year), Some(holder)) => Some(record_descriptor::CompositionCopyright {
+            year,
+            holder: holder.to_string(),
+        }),
+        _ => None,
+    };
 
     // The programme never reaches the label: the fit keeps a reserve of the
     // lock, a quarter turn of run-out and two silent-groove turns, so every
@@ -3072,6 +3174,15 @@ fn render_payload_codes_to_transparent_spiral(
         // lathe knows where the groove stopped.
         silent_groove: None,
         run_out_tone: run_out_tone(render_options),
+        playback_rpm_centi,
+        side_topology,
+        centre_hole,
+        matrix_number: render_options.header_matrix_number.clone(),
+        composition_copyright,
+        track_credits: render_options
+            .header_track_credits
+            .clone()
+            .unwrap_or_default(),
     };
 
     progress("groove…");
@@ -3209,16 +3320,26 @@ fn encode_toned_spans_with_shared_config(
         let end = requests.get(i + 1).map_or(bytes.len(), |next| next.0);
         let slice = &bytes[offset..end];
 
-        let config = TonedConfig {
+        let mut config = TonedConfig {
             base,
             ..base_config
         };
-        let palette = TonedPalette::shared(config).with_context(|| {
-            format!(
-                "requested TrackGap lightness cannot produce a valid toned-v1 palette at {} bits per pixel",
-                config.bits_per_pixel
-            )
-        })?;
+        let palette = match TonedPalette::shared(config) {
+            Ok(palette) => palette,
+            Err(_) => {
+                // Lightened TrackGap bases near white can require a wider luma
+                // tolerance than the track base; retune tolerance while holding
+                // bits_per_pixel and ordering fixed so capacity never drifts.
+                let tuned = TonedConfig::balanced(base, GROOVE_TONE_MAX_SIZE_FACTOR)?;
+                config.luma_tolerance = tuned.luma_tolerance.max(config.luma_tolerance);
+                TonedPalette::shared(config).with_context(|| {
+                    format!(
+                        "requested TrackGap lightness cannot produce a valid toned-v1 palette at {} bits per pixel",
+                        config.bits_per_pixel
+                    )
+                })?
+            }
+        };
 
         let pixel_offset = rgba.len() / 4;
         let span_rgba = palette.bytes_to_rgba(slice);

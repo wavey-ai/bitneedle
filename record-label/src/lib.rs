@@ -178,17 +178,11 @@ pub fn resolve_label_cutout_style(
     style: LabelCutoutStyleInput,
 ) -> Result<Option<ResolvedLabelCutoutStyle>> {
     let profile = label_profile_geometry(record_profile)?;
-    if profile.record_profile != "single45" {
+    let Some(dink_radius) = profile.dink_radius else {
         return Ok(None);
-    }
+    };
 
     let style = validated_cutout_style(style)?;
-    let dink_radius = profile.dink_radius.ok_or_else(|| {
-        anyhow::anyhow!(
-            "record profile {} has no dink cutout",
-            profile.record_profile
-        )
-    })?;
     let scale = f64::from(dink_radius) / style.radius;
     let rings = style
         .rings

@@ -22,7 +22,8 @@ pub struct TrackRange {
 
 impl TrackRange {
     pub fn last_revolution_index(&self) -> u64 {
-        self.first_revolution_index + self.revolution_count - 1
+        self.first_revolution_index
+            .saturating_add(self.revolution_count.saturating_sub(1))
     }
 }
 
@@ -40,7 +41,8 @@ pub struct TrackGapRange {
 
 impl TrackGapRange {
     pub fn last_revolution_index(&self) -> u64 {
-        self.first_revolution_index + self.revolution_count - 1
+        self.first_revolution_index
+            .saturating_add(self.revolution_count.saturating_sub(1))
     }
 }
 
@@ -81,7 +83,13 @@ pub fn validate_track_ranges(
             .checked_add(track.revolution_count)
             .ok_or_else(|| anyhow::anyhow!("track {track_index} revolution range overflows"))?;
 
-        if end as usize > is_playable_revolution.len() {
+        let end_usize = usize::try_from(end).map_err(|_| {
+            anyhow::anyhow!(
+                "track {track_index} (\"{}\") revolution range is out of bounds",
+                track.title
+            )
+        })?;
+        if end_usize > is_playable_revolution.len() {
             bail!(
                 "track {track_index} (\"{}\") revolution range is out of bounds",
                 track.title
@@ -128,7 +136,9 @@ pub fn validate_track_ranges(
             .checked_add(gap.revolution_count)
             .ok_or_else(|| anyhow::anyhow!("track gap {gap_index} revolution range overflows"))?;
 
-        if end as usize > is_playable_revolution.len() {
+        let end_usize = usize::try_from(end)
+            .map_err(|_| anyhow::anyhow!("track gap {gap_index} revolution range is out of bounds"))?;
+        if end_usize > is_playable_revolution.len() {
             bail!("track gap {gap_index} revolution range is out of bounds");
         }
 

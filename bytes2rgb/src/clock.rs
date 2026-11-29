@@ -161,7 +161,8 @@ impl ToneClock {
 
     /// Pixels a payload of `byte_length` bytes occupies.
     pub fn pixel_count(&self, byte_length: usize) -> usize {
-        (byte_length * 8).div_ceil(self.bits_per_pixel as usize)
+        let bits = self.bits_per_pixel.max(1) as usize;
+        byte_length.saturating_mul(8).div_ceil(bits)
     }
 
     /// A ring's slot zero, in radians clockwise from twelve.
@@ -427,7 +428,7 @@ pub fn encode_toned_clock_until(
         if stop() {
             bail!("{CANCELLED}");
         }
-        let palette = TonedPalette::shared(clock.config_for_key(key)).with_context(|| {
+        let palette = TonedPalette::from_config(clock.config_for_key(key)).with_context(|| {
             format!(
                 "tone clock pocket {} {} tone cannot make a palette at {} bits per pixel",
                 key / 2,

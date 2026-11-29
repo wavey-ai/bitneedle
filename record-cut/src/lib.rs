@@ -777,6 +777,10 @@ pub fn encode_encrypted_record_stream(
 pub fn encode_signed_plan(plan: &PlannedRecordStream) -> Result<Vec<u8>> {
     validate_plan(plan)?;
 
+    if plan.inspection.encrypted {
+        bail!("cannot encode an encrypted record stream plan with encode_signed_plan; use encode_encrypted_plan");
+    }
+
     let metadata_len = u32::try_from(plan.metadata_bytes.len()).context("metadata exceeds u32")?;
 
     let mut out = Vec::new();
@@ -804,6 +808,13 @@ pub fn encode_encrypted_plan(
 
     if nonces.len() != plan.payloads.len() {
         bail!("nonce count must match payload chunk count");
+    }
+
+    let mut seen_nonces = std::collections::HashSet::with_capacity(nonces.len());
+    for (index, nonce) in nonces.iter().enumerate() {
+        if !seen_nonces.insert(*nonce) {
+            bail!("duplicate encryption nonce at chunk {index}");
+        }
     }
 
     let metadata_len = u32::try_from(plan.metadata_bytes.len()).context("metadata exceeds u32")?;

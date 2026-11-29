@@ -1961,11 +1961,21 @@ fn decode_sidecar_item_payload(
     let decoded = match codec {
         SIDECAR_CODEC_RAW | SIDECAR_CODEC_AVIF => stored.to_vec(),
         SIDECAR_CODEC_BROTLI => {
-            let mut reader = brotli::Decompressor::new(stored, 4096);
+            const MAX_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
+            let limit = if raw_byte_length != SIDECAR_RAW_LENGTH_ABSENT {
+                u64::from(raw_byte_length).min(MAX_DECOMPRESSED_BYTES)
+            } else {
+                MAX_DECOMPRESSED_BYTES
+            };
+            let reader = brotli::Decompressor::new(stored, 4096);
+            let mut limited = reader.take(limit.saturating_add(1));
             let mut out = Vec::new();
-            reader
+            limited
                 .read_to_end(&mut out)
                 .context("failed to decompress Brotli sidecar item")?;
+            if out.len() as u64 > limit {
+                bail!("decompressed Brotli sidecar item exceeds safety limit ({limit} bytes)");
+            }
             out
         }
         SIDECAR_CODEC_ZSTD => bail!("zstd sidecar item extraction is not implemented"),
@@ -2622,6 +2632,7 @@ pub fn build_sidecar_plan(
                     },
                     seed,
                     text_avoid,
+                    descriptor.spiral_clockwise,
                     descriptor.lead_out_geometry_revision,
                 )?;
                 if !pairs.is_empty() {
@@ -2781,6 +2792,7 @@ fn build_sidecar_carrier_region_pairs(
     regions: SidecarCarrierRegions,
     seed: u32,
     text_avoid: Option<&TextAvoidSpec>,
+    clockwise: bool,
     revision: u8,
 ) -> Result<Vec<(usize, usize)>> {
     let geometry = record_core::describe_record_profile(record_profile)?;
@@ -2794,7 +2806,7 @@ fn build_sidecar_carrier_region_pairs(
             None,
             None,
             None,
-            false,
+            clockwise,
             revision,
         )?)
     } else {
@@ -2807,7 +2819,7 @@ fn build_sidecar_carrier_region_pairs(
         b_value,
         spiral_family,
         cut_inner_radius,
-        false,
+        clockwise,
         revision,
     )?;
     apply_text_avoid_spec(&mut protected, width, height, text_avoid);
@@ -2889,6 +2901,7 @@ fn build_sidecar_carrier_pairs(
         },
         seed,
         text_avoid,
+        false,
         record_descriptor::LEAD_OUT_GEOMETRY_REVISION,
     )
 }
@@ -3122,15 +3135,19 @@ fn descriptor_input_with_rewrite_options(
         tone_spans: descriptor.tone_spans.clone(),
         tone_clock: descriptor.tone_clock.clone(),
         cache_encryption: descriptor.cache_encryption.clone(),
-        chain_anchor: None,
-        additional_signatures: Vec::new(),
-        isrcs: Vec::new(),
-        upc: None,
-        deferred_attestation: None,
+        chain_anchor: descriptor.chain_anchor.clone(),
+        additional_signatures: descriptor.additional_signatures.clone(),
+        isrcs: descriptor.isrcs.clone(),
+        upc: descriptor.upc.clone(),
+        deferred_attestation: descriptor.deferred_attestation.clone(),
         spiral_family: descriptor.spiral_family,
-        // The extent is the lathe's: the renderer fills it in when the cut
-        // tells it where the groove stopped.
-        silent_groove: None,
+        silent_groove: descriptor.silent_groove.clone(),
+        playback_rpm_centi: descriptor.playback_rpm_centi,
+        side_topology: descriptor.side_topology.clone(),
+        centre_hole: descriptor.centre_hole,
+        matrix_number: descriptor.matrix_number.clone(),
+        composition_copyright: descriptor.composition_copyright.clone(),
+        track_credits: descriptor.track_credits.clone(),
     })
 }
 
@@ -3190,9 +3207,13 @@ fn descriptor_input_with_cache_encryption_option(
         deferred_attestation: descriptor.deferred_attestation.clone(),
         additional_signatures: descriptor.additional_signatures.clone(),
         spiral_family: descriptor.spiral_family,
-        // The extent is the lathe's: the renderer fills it in when the cut
-        // tells it where the groove stopped.
-        silent_groove: None,
+        silent_groove: descriptor.silent_groove.clone(),
+        playback_rpm_centi: descriptor.playback_rpm_centi,
+        side_topology: descriptor.side_topology.clone(),
+        centre_hole: descriptor.centre_hole,
+        matrix_number: descriptor.matrix_number.clone(),
+        composition_copyright: descriptor.composition_copyright.clone(),
+        track_credits: descriptor.track_credits.clone(),
     }
 }
 
@@ -4048,17 +4069,16 @@ pub fn sidecar_pair_bit_width_for_scheme(
 pub fn sidecar_bit_capacity_for_pairs(
     scheme: &str,
     pairs: &[(usize, usize)],
-    rgba: &[u8],
+    _rgba: &[u8],
 ) -> Result<usize> {
-    let mut bits = 0usize;
-    for &(first, second) in pairs {
-        bits = bits
-            .checked_add(sidecar_pair_bit_width_for_scheme(
-                scheme, rgba, first, second,
-            )?)
-            .context("sidecar pair bit capacity overflow")?;
-    }
-    Ok(bits)
+    let bits_per_pair = match normalize_sidecar_scheme(Some(scheme))?.as_str() {
+        SIDECAR_SCHEME_PAIRSIGN_SAFE_LUMA_V2 => 2usize,
+        _ => unreachable!("scheme normalized"),
+    };
+    pairs
+        .len()
+        .checked_mul(bits_per_pair)
+        .context("sidecar pair bit capacity overflow")
 }
 
 pub fn sidecar_capacity_for_pairs(
@@ -4466,6 +4486,12 @@ mod attestation_tests {
             }],
             upc: Some("5060204800016".to_string()),
             deferred_attestation: Some(reference),
+            playback_rpm_centi: None,
+            side_topology: None,
+            centre_hole: None,
+            matrix_number: None,
+            composition_copyright: None,
+            track_credits: Vec::new(),
         };
 
         let input = descriptor_input_from(&descriptor);

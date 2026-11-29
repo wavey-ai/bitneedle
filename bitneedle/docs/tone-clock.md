@@ -68,7 +68,9 @@ makes the decode fail with a colour that is absent from the palette.
 
 ## Wire format
 
-`SEGMENT_TONE_CLOCK_MAP` (32), payload encoding `toned-v2` (code 2):
+`SEGMENT_TONE_CLOCK_MAP` (32), payload encoding `toned-v2` (code 2).
+
+### Version 1 (single-ring wedges)
 
 ```
 version           u8     = 1
@@ -81,6 +83,29 @@ slots             slot_count × (base[3], luma_tolerance, gap_base[3], gap_luma_
 gap_switch_count  varuint
 gap_switch_offset varuint × gap_switch_count   strictly increasing byte offsets, none zero
 ```
+
+### Version 2 (multi-ring concentric wheel, e.g. house `[11, 14, 18]`)
+
+```
+version           u8     = 2
+bits_per_pixel    u8
+ordering          u8     0 = base proximity, 1 = chroma proximity
+blend             u8     0 | 1
+ring_count        u8     1..=8
+ring_slots        u8 × ring_count              2..=64 each, total ≤ 256
+ring_rotations    u16be × ring_count           centidegrees clockwise from twelve, < 36000
+span_inner        u16be                        band start in 1/10,000 of half-side
+span_outer        u16be                        band end in 1/10,000 of half-side (> span_inner)
+slots             sum(ring_slots) × (base[3], luma_tolerance, gap_base[3], gap_luma_tolerance)
+gap_switch_count  varuint
+gap_switch_offset varuint × gap_switch_count   strictly increasing byte offsets, none zero
+```
+
+Pockets are ordered innermost ring first, and clockwise from twelve within each
+ring. Radial blending between adjacent rings uses a second independent frozen
+splitmix64 finalizer (`blend_unit_across(i)`, seed `0xD1B54A32D192ED03`) so
+angular and radial dithers never correlate diagonally. Single-ring wheels are
+canonically written as version 1 for backward compatibility.
 
 toned-v2 requires this segment and forbids the toned-v1 carrier map. `rgb` and
 `toned-v1` forbid this segment. Both identity preimages, the signed release and

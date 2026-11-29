@@ -120,7 +120,7 @@ impl GapRenderContext {
 /// 4/3 s. lp spins at 33⅓ RPM, which gives 9/5 s.
 pub fn seconds_per_revolution(record_profile: &str) -> Result<f64> {
     match record_profile {
-        "single45" => Ok(4.0 / 3.0),
+        "single45" | "single45vintage" => Ok(4.0 / 3.0),
         // A 10 in is cut at 45 RPM, so it shares the 7 in revolution clock and
         // the 1333 ms encoder bundle that goes with it.
         "ten" => Ok(4.0 / 3.0),

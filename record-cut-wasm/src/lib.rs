@@ -895,8 +895,11 @@ fn assemble_record_programme(
     } else {
         programme.ecdc_descriptors
     };
-    if descriptors.len() > 256 {
-        bail!("programme supports at most 256 ECDC descriptors");
+    if descriptors.len() > record_core::MAX_PAYLOAD_DESCRIPTORS {
+        bail!(
+            "programme supports at most {} ECDC descriptors",
+            record_core::MAX_PAYLOAD_DESCRIPTORS
+        );
     }
     // Each descriptor must be independently canonical. Mixed 6/12 kbps
     // programmes may differ in codec metadata, but their PCM/revolution
@@ -1282,38 +1285,13 @@ fn render_chunk_input_to_png(
         );
     }
 
-    // The proof half of the cut: the groove read back out of the PNG it was
-    // just pressed into, compared byte for byte against what went in. About
-    // half the wall clock on a many-pocket wheel — thirty palettes' reverse
-    // indexes built for the way back — so an interactive preview may ask out
-    // of it. The stream was already parsed on the way in, and nothing here
-    // touches a pixel either way.
-    //
-    // A preview never proves: its pixels are flat pocket colours carrying no
-    // payload, so there is nothing to compare against, whatever `verify`
-    // says.
+    // Note: `record_render::render_chunk_stream_to_png_with_progress` already
+    // runs the mandatory round-trip groove decode and byte-for-byte comparison
+    // when `verify` is enabled and `!preview`, so we avoid doing a duplicate
+    // second full palette decode here.
     let preview = resolved_render_options.groove_tone_preview.unwrap_or(false);
     if preview {
         wasm_log("[record-cut-wasm] preview tones: skipping the round-trip proof");
-    }
-    if resolved_render_options.verify.unwrap_or(true) && !preview {
-        let decoded = record_decode::decode_record_png_to_chunk_stream_for_profile_with_length(
-            &rendered.png_bytes,
-            normalized_profile,
-            Some(chunk_input.stream_bytes.len()),
-        )
-        .context("rendered PNG groove could not be decoded")?;
-
-        if decoded.bytes != chunk_input.stream_bytes {
-            bail!(
-                "rendered PNG groove bytes mismatch: decoded={}, expected={}",
-                decoded.bytes.len(),
-                chunk_input.stream_bytes.len()
-            );
-        }
-
-        record_core::parse_chunk_stream(&decoded.bytes)
-            .context("rendered PNG groove did not decode to a valid BCS2 chunk stream")?;
     }
 
     let payload_json = serde_json::to_string(&rendered.payload)?;
@@ -1536,7 +1514,6 @@ fn render_header_json(
         .context("failed to serialize record descriptor as header JSON")?;
 
     if let Some(object) = value.as_object_mut() {
-        object.insert("version".to_string(), json!(1));
         object.insert("checksumProtected".to_string(), json!(true));
         object.insert(
             "descriptorMagic".to_string(),
@@ -1551,10 +1528,6 @@ fn render_header_json(
         object.insert(
             "inputWasChunkStream".to_string(),
             json!(input_was_chunk_stream),
-        );
-        object.insert(
-            "payloadEncoding".to_string(),
-            json!(PAYLOAD_CODE_FORMAT_RGB),
         );
 
         if let Some(generation_version) = render_options.header_generation_version.as_deref() {
@@ -1730,8 +1703,11 @@ fn base64_url_encode(bytes: &[u8]) -> String {
     general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-const PRESS_RECORD_CAPACITY_BYTES_SINGLE45: f64 = 450_000.0;
-const PRESS_RECORD_CAPACITY_BYTES_LP: f64 = 600_000.0;
+// Lead-out geometry revision 4 full-side capacities (RGB24, measured in
+// docs/DEAD_WAX_STUDY.md). Toned-v1/v2 cuts (20 bpp) hold ~5/6 of these.
+const PRESS_RECORD_CAPACITY_BYTES_SINGLE45: f64 = 396_083.0;
+const PRESS_RECORD_CAPACITY_BYTES_TEN: f64 = 494_696.0;
+const PRESS_RECORD_CAPACITY_BYTES_LP: f64 = 548_837.0;
 
 #[derive(Debug, Clone, Copy)]
 struct PressByteRateRange {
@@ -1948,7 +1924,7 @@ fn press_certain_lp_record_format(
         profile: press_normalize_record_profile(current_profile)?,
         quality: press_normalize_encode_quality(current_quality).to_string(),
     };
-    if selected.profile != "single45" {
+    if selected.profile == "lp" {
         return Ok(None);
     }
     let selected_estimate = press_record_duration_estimate(&selected.profile, &selected.quality)?;
@@ -1983,16 +1959,16 @@ fn press_normalize_encode_quality(quality: &str) -> &'static str {
 }
 
 fn press_record_capacity_bytes(record_profile: &str) -> f64 {
-    if record_profile == "lp" {
-        PRESS_RECORD_CAPACITY_BYTES_LP
-    } else {
-        PRESS_RECORD_CAPACITY_BYTES_SINGLE45
+    match record_profile {
+        "lp" => PRESS_RECORD_CAPACITY_BYTES_LP,
+        "ten" => PRESS_RECORD_CAPACITY_BYTES_TEN,
+        _ => PRESS_RECORD_CAPACITY_BYTES_SINGLE45,
     }
 }
 
 fn press_byte_rate_range(record_profile: &str, quality: &str) -> Option<PressByteRateRange> {
     let range = match (record_profile, quality) {
-        ("single45", "uq") => PressByteRateRange {
+        ("single45" | "single45vintage" | "ten", "uq") => PressByteRateRange {
             min_bytes_per_second: 1159.97333,
             max_bytes_per_second: 1264.06513,
         },
@@ -2000,7 +1976,7 @@ fn press_byte_rate_range(record_profile: &str, quality: &str) -> Option<PressByt
             min_bytes_per_second: 1119.551319,
             max_bytes_per_second: 1232.685501,
         },
-        ("single45", "hq") => PressByteRateRange {
+        ("single45" | "single45vintage" | "ten", "hq") => PressByteRateRange {
             min_bytes_per_second: 559.381276,
             max_bytes_per_second: 622.372297,
         },
@@ -2008,7 +1984,7 @@ fn press_byte_rate_range(record_profile: &str, quality: &str) -> Option<PressByt
             min_bytes_per_second: 535.352909,
             max_bytes_per_second: 569.00128,
         },
-        ("single45", "lq") => PressByteRateRange {
+        ("single45" | "single45vintage" | "ten", "lq") => PressByteRateRange {
             min_bytes_per_second: 250.087318,
             max_bytes_per_second: 250.341827,
         },
@@ -2114,6 +2090,8 @@ fn record_profile_spec(record_profile: &str) -> Result<ProfileSpec> {
 fn record_profile_label(record_profile: &str) -> &'static str {
     match record_profile {
         "lp" => "LP",
+        "ten" => "10\"",
+        "single45vintage" => "45 Vintage",
         _ => "45",
     }
 }
