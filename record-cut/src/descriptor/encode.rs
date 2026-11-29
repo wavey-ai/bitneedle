@@ -90,6 +90,18 @@ pub struct RecordDescriptorInput {
     /// by field cuts the way a lathe does. `true` is the mirror, written to
     /// the wire so a reader retraces it.
     pub spiral_clockwise: bool,
+    /// Optional nominal playback speed in hundredths of an RPM (`3333`, `4500`, `7800`).
+    pub playback_rpm_centi: Option<u16>,
+    /// Optional multi-side / multi-disc release topology (Side A/B/C/D, disc N of M, set ULID).
+    pub side_topology: Option<record_descriptor::SideTopology>,
+    /// Optional physical centre-hole configuration independent of disc profile.
+    pub centre_hole: Option<record_descriptor::CentreHoleKind>,
+    /// Optional run-out / stamper matrix etching text (1..=256 UTF-8 bytes).
+    pub matrix_number: Option<String>,
+    /// Optional composition (`©`) copyright line.
+    pub composition_copyright: Option<record_descriptor::CompositionCopyright>,
+    /// Optional per-track artist/credit attribution for compilations and splits.
+    pub track_credits: Vec<record_descriptor::TrackCredit>,
 }
 
 pub fn encode_signed_release_reference(reference: &SignedReleaseReference) -> Result<Vec<u8>> {
@@ -395,6 +407,39 @@ pub fn encode_segmented_body(descriptor: &RecordDescriptorInput) -> Result<(Vec<
         None => Vec::new(),
     };
 
+    let playback_rpm = match descriptor.playback_rpm_centi {
+        Some(0) => bail!("playback RPM must be positive"),
+        Some(centi) => centi.to_be_bytes().to_vec(),
+        None => Vec::new(),
+    };
+    let side_topology = match descriptor.side_topology.as_ref() {
+        Some(topology) => record_descriptor::encode_side_topology(topology)?,
+        None => Vec::new(),
+    };
+    let centre_hole = match descriptor.centre_hole {
+        Some(hole) => vec![hole.wire_code()],
+        None => Vec::new(),
+    };
+    let matrix_number = match descriptor
+        .matrix_number
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(text) if text.len() <= 256 => text.as_bytes().to_vec(),
+        Some(_) => bail!("matrix number exceeds 256 bytes"),
+        None => Vec::new(),
+    };
+    let composition_copyright = match descriptor.composition_copyright.as_ref() {
+        Some(cc) => record_descriptor::encode_composition_copyright(cc)?,
+        None => Vec::new(),
+    };
+    let track_credits = if descriptor.track_credits.is_empty() {
+        Vec::new()
+    } else {
+        record_descriptor::encode_track_credits(&descriptor.track_credits)?
+    };
+
     let mut out = Vec::new();
     let mut segment_count = 0u16;
 
@@ -406,14 +451,16 @@ pub fn encode_segmented_body(descriptor: &RecordDescriptorInput) -> Result<(Vec<
         ),
         (SEGMENT_RECORD_PROFILE, record_profile),
         (SEGMENT_PAYLOAD_ENCODING, payload_encoding),
-        // Both of these say how the trailer is toned, and the stream crosses
-        // into the trailer once the lead-in is full. A reader has to have
-        // them before it gets there, so they go before any field a writer
-        // chooses the length of.
+        // Trailer geometry, toning, groove handedness, and spiral family must
+        // sit ahead of variable-length metadata so that when a descriptor
+        // spills past the lead-in into the trailer, a reader already knows how
+        // to trace and decode the trailer band from the lead-in alone.
         (
             record_descriptor::SEGMENT_LEAD_OUT_GEOMETRY,
             lead_out_geometry,
         ),
+        (record_descriptor::SEGMENT_GROOVE_HANDEDNESS, handedness),
+        (SEGMENT_SPIRAL_GEOMETRY, spiral_geometry),
         (record_descriptor::SEGMENT_TONE_CLOCK_MAP, tone_clock_map),
         (SEGMENT_TITLE, title),
         (SEGMENT_ARTIST, artist),
@@ -434,9 +481,16 @@ pub fn encode_segmented_body(descriptor: &RecordDescriptorInput) -> Result<(Vec<
         (SEGMENT_UPC, upc),
         (SEGMENT_DEFERRED_ATTESTATION, deferred_attestation),
         (SEGMENT_ADDITIONAL_SIGNATURES, additional_signatures),
-        (SEGMENT_SPIRAL_GEOMETRY, spiral_geometry),
         (SEGMENT_SILENT_GROOVE_EXTENT, silent_groove),
-        (record_descriptor::SEGMENT_GROOVE_HANDEDNESS, handedness),
+        (record_descriptor::SEGMENT_PLAYBACK_RPM, playback_rpm),
+        (record_descriptor::SEGMENT_SIDE_TOPOLOGY, side_topology),
+        (record_descriptor::SEGMENT_CENTRE_HOLE, centre_hole),
+        (record_descriptor::SEGMENT_MATRIX_NUMBER, matrix_number),
+        (
+            record_descriptor::SEGMENT_COMPOSITION_COPYRIGHT,
+            composition_copyright,
+        ),
+        (record_descriptor::SEGMENT_TRACK_CREDITS, track_credits),
     ] {
         if payload.is_empty() {
             continue;
@@ -607,6 +661,48 @@ mod tests {
         let decoded = record_descriptor::decode_record_descriptor_bytes(&bytes).expect("decode");
 
         assert!(decoded.spiral_clockwise);
+    }
+
+    #[test]
+    fn real_world_vinyl_format_segments_round_trip() {
+        let mut input = base_input();
+        input.record_profile = "lp".to_string();
+        input.playback_rpm_centi = Some(record_descriptor::rpm_to_centi(45.0).unwrap());
+        input.side_topology = Some(record_descriptor::SideTopology {
+            side: "C".to_string(),
+            disc_number: 2,
+            disc_count: 2,
+            set_id: Some([0x42; record_descriptor::RELEASE_ID_LENGTH]),
+        });
+        input.centre_hole = Some(record_descriptor::CentreHoleKind::LargeDink);
+        input.matrix_number = Some("YL-042-C1 MASTERDISK".to_string());
+        input.composition_copyright = Some(record_descriptor::CompositionCopyright {
+            year: 2026,
+            holder: "Wavey Publishing".to_string(),
+        });
+        input.track_credits = vec![
+            record_descriptor::TrackCredit {
+                track_index: 0,
+                artist: Some("Artist One".to_string()),
+                credits: Some("Produced by A".to_string()),
+            },
+            record_descriptor::TrackCredit {
+                track_index: 1,
+                artist: Some("Artist Two".to_string()),
+                credits: None,
+            },
+        ];
+
+        let bytes = encode_record_descriptor_stream(1.0, &input, 4096).expect("stream");
+        let decoded = record_descriptor::decode_record_descriptor_bytes(&bytes).expect("decode");
+
+        assert_eq!(decoded.playback_rpm_centi, Some(4500));
+        assert_eq!(decoded.playback_rpm(), Some(45.0));
+        assert_eq!(decoded.side_topology, input.side_topology);
+        assert_eq!(decoded.centre_hole, Some(record_descriptor::CentreHoleKind::LargeDink));
+        assert_eq!(decoded.matrix_number.as_deref(), Some("YL-042-C1 MASTERDISK"));
+        assert_eq!(decoded.composition_copyright, input.composition_copyright);
+        assert_eq!(decoded.track_credits, input.track_credits);
     }
 
     #[test]

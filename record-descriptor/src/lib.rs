@@ -267,6 +267,33 @@ pub const SEGMENT_GROOVE_HANDEDNESS: u8 = 34;
 /// existed decodes as what it is.
 pub const SEGMENT_LEAD_OUT_GEOMETRY: u8 = 35;
 
+/// Nominal playback speed in hundredths of a revolution per minute (`u16be`),
+/// decoupling playback speed from physical disc diameter (e.g. `3333` for
+/// 33⅓ RPM, `4500` for 45 RPM, `7800` for 78 RPM, `1667` for 16⅔ RPM).
+pub const SEGMENT_PLAYBACK_RPM: u8 = 36;
+
+/// Multi-side and multi-disc topology: `disc_number(u8) || disc_count(u8) ||
+/// side_len(u8) || side_utf8 || [set_id(16)]`. Links Side A/B, 2×LP C/D, and
+/// box sets directly on the wire.
+pub const SEGMENT_SIDE_TOPOLOGY: u8 = 37;
+
+/// Physical centre-hole configuration independent of disc profile:
+/// `0` = small spindle (7.24/7.5 mm), `1` = large dink (38.1 mm),
+/// `2` = push-out knockout (35.1 mm inside 38.1 mm), `3` = unpunched / solid.
+pub const SEGMENT_CENTRE_HOLE: u8 = 38;
+
+/// Run-out / lacquer / stamper matrix etching text (UTF-8, 1..=256 bytes).
+pub const SEGMENT_MATRIX_NUMBER: u8 = 39;
+
+/// Composition (`©`) copyright line: `year(u16be) || holder_utf8` (1..=1024 B),
+/// complementing the phonographic (`℗`) copyright segments 24 and 25.
+pub const SEGMENT_COMPOSITION_COPYRIGHT: u8 = 40;
+
+/// Per-track artist and credit attribution for compilations, splits, and
+/// featured artists: `count(u16be) || (track_index(u16be), artist_len(u16be),
+/// artist_utf8, credits_len(u16be), credits_utf8)*`.
+pub const SEGMENT_TRACK_CREDITS: u8 = 41;
+
 /// The draft-04 trailer: a single Archimedean spiral of two turns from the
 /// cut inner radius to the payload inner radius, and no locked groove.
 ///
@@ -572,7 +599,11 @@ impl CacheEncryptionEnvelope {
         if plaintext_length == 0 {
             bail!("invalid BCE1 envelope: empty plaintext length");
         }
-        if ciphertext.len() != plaintext_length as usize + CACHE_ENCRYPTION_TAG_LENGTH {
+        let expected_ciphertext_len = usize::try_from(plaintext_length)
+            .ok()
+            .and_then(|len| len.checked_add(CACHE_ENCRYPTION_TAG_LENGTH))
+            .context("invalid BCE1 envelope: plaintext length overflows usize")?;
+        if ciphertext.len() != expected_ciphertext_len {
             bail!("invalid BCE1 envelope: ciphertext length mismatch");
         }
 
@@ -599,7 +630,11 @@ impl CacheEncryptionEnvelope {
         if self.plaintext_length == 0 {
             bail!("invalid BCE1 envelope: empty plaintext length");
         }
-        if self.ciphertext.len() != self.plaintext_length as usize + CACHE_ENCRYPTION_TAG_LENGTH {
+        let expected_ciphertext_len = usize::try_from(self.plaintext_length)
+            .ok()
+            .and_then(|len| len.checked_add(CACHE_ENCRYPTION_TAG_LENGTH))
+            .context("invalid BCE1 envelope: plaintext length overflows usize")?;
+        if self.ciphertext.len() != expected_ciphertext_len {
             bail!("invalid BCE1 envelope: ciphertext length mismatch");
         }
 
@@ -950,6 +985,22 @@ pub fn validate_deferred_group(descriptor: &RecordDescriptor) -> Result<()> {
         (false, Some(_)) => bail!("deferred attestation with nothing deferred to sign"),
         _ => Ok(()),
     }
+}
+
+/// Verifies that a record's deferred attestation binds to the exact
+/// [`deferred_commitment`] computed from its descriptor identity and deferred
+/// fields (chain anchor, ISRCs, barcode).
+pub fn verify_deferred_attestation_commitment(descriptor: &RecordDescriptor) -> Result<()> {
+    validate_deferred_group(descriptor)?;
+    if let Some(attestation) = descriptor.deferred_attestation.as_ref() {
+        let expected = deferred_commitment(descriptor)?;
+        if attestation.release_commitment_sha256 != expected {
+            bail!(
+                "deferred attestation commitment does not match descriptor's deferred fields"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// The signed shape of a descriptor: everything a pressed record says about
@@ -1757,6 +1808,281 @@ pub struct RecordDescriptor {
     /// on a record whose programme ran to the label.
     #[serde(default)]
     pub silent_groove: Option<SilentGrooveExtent>,
+    /// Playback speed in hundredths of an RPM (e.g. `3333` for 33⅓, `4500` for
+    /// 45, `7800` for 78). Decouples speed from disc diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_rpm_centi: Option<u16>,
+    /// Multi-side / multi-disc release topology (Side A/B/C/D, disc N of M,
+    /// optional shared release-set ULID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_topology: Option<SideTopology>,
+    /// Centre-hole configuration carried independently of disc diameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre_hole: Option<CentreHoleKind>,
+    /// Run-out / stamper matrix etching string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix_number: Option<String>,
+    /// Composition (`©`) copyright notice alongside phonographic (`℗`) fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_copyright: Option<CompositionCopyright>,
+    /// Per-track artist and credit overrides (compilations, featured artists).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_credits: Vec<TrackCredit>,
+}
+
+/// Multi-side / multi-disc topology metadata carried by [`SEGMENT_SIDE_TOPOLOGY`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SideTopology {
+    /// Side label (e.g. `"A"`, `"B"`, `"C"`, `"D"`), 1..=16 UTF-8 bytes.
+    pub side: String,
+    /// 1-based disc number within the release (1 for single disc).
+    pub disc_number: u8,
+    /// Total discs in the release (`0` when unspecified, otherwise `>= disc_number`).
+    pub disc_count: u8,
+    /// Optional 16-byte ULID linking all sides/discs of a multi-face release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_id: Option<[u8; RELEASE_ID_LENGTH]>,
+}
+
+/// Physical centre-hole configuration carried by [`SEGMENT_CENTRE_HOLE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CentreHoleKind {
+    SmallSpindle = 0,
+    LargeDink = 1,
+    PushOutKnockout = 2,
+    Solid = 3,
+}
+
+impl CentreHoleKind {
+    pub fn wire_code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_wire_code(code: u8) -> Result<Self> {
+        match code {
+            0 => Ok(Self::SmallSpindle),
+            1 => Ok(Self::LargeDink),
+            2 => Ok(Self::PushOutKnockout),
+            3 => Ok(Self::Solid),
+            other => bail!("unsupported centre hole code {other}"),
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "small" | "smallspindle" | "small_spindle" | "small-spindle" | "spindle" => {
+                Ok(Self::SmallSpindle)
+            }
+            "dink" | "largedink" | "large_dink" | "large-dink" | "jukebox" => Ok(Self::LargeDink),
+            "knockout" | "pushout" | "pushoutknockout" | "push_out_knockout"
+            | "push-out-knockout" => Ok(Self::PushOutKnockout),
+            "solid" | "unpunched" | "none" => Ok(Self::Solid),
+            other => bail!("unsupported centre hole kind {other:?}"),
+        }
+    }
+}
+
+/// Composition (`©`) copyright line carried by [`SEGMENT_COMPOSITION_COPYRIGHT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompositionCopyright {
+    pub year: u16,
+    pub holder: String,
+}
+
+/// Per-track artist and/or credits carried by [`SEGMENT_TRACK_CREDITS`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackCredit {
+    pub track_index: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<String>,
+}
+
+/// Converts a playback speed in RPM (e.g. `33.333333`, `45.0`, `78.0`) into
+/// centi-RPM (`u16`) for [`SEGMENT_PLAYBACK_RPM`].
+pub fn rpm_to_centi(rpm: f64) -> Result<u16> {
+    if !(rpm.is_finite() && rpm > 0.0) {
+        bail!("playback RPM must be finite and positive, got {rpm}");
+    }
+    let scaled = (rpm * 100.0).round();
+    if !(1.0..=f64::from(u16::MAX)).contains(&scaled) {
+        bail!("playback RPM {rpm} is out of representable centi-RPM range");
+    }
+    Ok(scaled as u16)
+}
+
+pub fn encode_side_topology(topology: &SideTopology) -> Result<Vec<u8>> {
+    let side = topology.side.trim();
+    if side.is_empty() || side.len() > 16 {
+        bail!("side topology side label must be 1..=16 UTF-8 bytes");
+    }
+    if topology.disc_number == 0 {
+        bail!("side topology disc_number must be at least 1");
+    }
+    if topology.disc_count != 0 && topology.disc_count < topology.disc_number {
+        bail!("side topology disc_count must be 0 or at least disc_number");
+    }
+    let mut out = Vec::with_capacity(3 + side.len() + if topology.set_id.is_some() { RELEASE_ID_LENGTH } else { 0 });
+    out.push(topology.disc_number);
+    out.push(topology.disc_count);
+    out.push(side.len() as u8);
+    out.extend_from_slice(side.as_bytes());
+    if let Some(set_id) = topology.set_id {
+        out.extend_from_slice(&set_id);
+    }
+    Ok(out)
+}
+
+pub fn decode_side_topology(payload: &[u8]) -> Result<SideTopology> {
+    if payload.len() < 4 {
+        bail!("side topology segment is too short");
+    }
+    let disc_number = payload[0];
+    let disc_count = payload[1];
+    let side_len = usize::from(payload[2]);
+    if disc_number == 0 {
+        bail!("side topology disc_number must be at least 1");
+    }
+    if disc_count != 0 && disc_count < disc_number {
+        bail!("side topology disc_count is smaller than disc_number");
+    }
+    if side_len == 0 || side_len > 16 {
+        bail!("side topology side length {side_len} is out of range");
+    }
+    let side_end = 3 + side_len;
+    if payload.len() != side_end && payload.len() != side_end + RELEASE_ID_LENGTH {
+        bail!("side topology segment length mismatch");
+    }
+    let side = std::str::from_utf8(&payload[3..side_end])
+        .context("side topology label is not valid UTF-8")?
+        .to_string();
+    let set_id = if payload.len() == side_end + RELEASE_ID_LENGTH {
+        let mut bytes = [0u8; RELEASE_ID_LENGTH];
+        bytes.copy_from_slice(&payload[side_end..]);
+        Some(bytes)
+    } else {
+        None
+    };
+    Ok(SideTopology {
+        side,
+        disc_number,
+        disc_count,
+        set_id,
+    })
+}
+
+pub fn encode_composition_copyright(copyright: &CompositionCopyright) -> Result<Vec<u8>> {
+    let holder = copyright.holder.trim();
+    if holder.is_empty() || holder.len() > 1024 {
+        bail!("composition copyright holder must be 1..=1024 UTF-8 bytes");
+    }
+    let mut out = Vec::with_capacity(2 + holder.len());
+    out.extend_from_slice(&copyright.year.to_be_bytes());
+    out.extend_from_slice(holder.as_bytes());
+    Ok(out)
+}
+
+pub fn decode_composition_copyright(payload: &[u8]) -> Result<CompositionCopyright> {
+    if payload.len() < 3 || payload.len() > 2 + 1024 {
+        bail!("composition copyright segment has invalid length");
+    }
+    let year = u16::from_be_bytes([payload[0], payload[1]]);
+    let holder = std::str::from_utf8(&payload[2..])
+        .context("composition copyright holder is not valid UTF-8")?
+        .to_string();
+    Ok(CompositionCopyright { year, holder })
+}
+
+pub fn encode_track_credits(entries: &[TrackCredit]) -> Result<Vec<u8>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
+    }
+    let count = u16::try_from(entries.len()).context("track credit count exceeds u16")?;
+    let mut out = Vec::new();
+    out.extend_from_slice(&count.to_be_bytes());
+    let mut previous_index: Option<u16> = None;
+    for entry in entries {
+        if let Some(prev) = previous_index {
+            if entry.track_index <= prev {
+                bail!("track credits must be in strictly ascending track_index order");
+            }
+        }
+        previous_index = Some(entry.track_index);
+        let artist = entry.artist.as_deref().map(str::trim).unwrap_or("");
+        let credits = entry.credits.as_deref().map(str::trim).unwrap_or("");
+        if artist.is_empty() && credits.is_empty() {
+            bail!(
+                "track credit entry for track {} must set artist or credits",
+                entry.track_index
+            );
+        }
+        let artist_len = u16::try_from(artist.len()).context("track artist exceeds u16")?;
+        let credits_len = u16::try_from(credits.len()).context("track credits exceed u16")?;
+        out.extend_from_slice(&entry.track_index.to_be_bytes());
+        out.extend_from_slice(&artist_len.to_be_bytes());
+        out.extend_from_slice(artist.as_bytes());
+        out.extend_from_slice(&credits_len.to_be_bytes());
+        out.extend_from_slice(credits.as_bytes());
+    }
+    Ok(out)
+}
+
+pub fn decode_track_credits(payload: &[u8]) -> Result<Vec<TrackCredit>> {
+    if payload.len() < 2 {
+        bail!("track credits segment is too short");
+    }
+    let count = usize::from(u16::from_be_bytes([payload[0], payload[1]]));
+    if count == 0 {
+        bail!("track credits segment must not be empty");
+    }
+    let mut offset = 2usize;
+    let mut entries = Vec::with_capacity(count);
+    let mut previous_index: Option<u16> = None;
+    for _ in 0..count {
+        if offset + 4 > payload.len() {
+            bail!("track credits segment truncated");
+        }
+        let track_index = u16::from_be_bytes([payload[offset], payload[offset + 1]]);
+        if let Some(prev) = previous_index {
+            if track_index <= prev {
+                bail!("track credits segment indices are not strictly ascending");
+            }
+        }
+        previous_index = Some(track_index);
+        let artist_len = usize::from(u16::from_be_bytes([payload[offset + 2], payload[offset + 3]]));
+        offset += 4;
+        if offset + artist_len + 2 > payload.len() {
+            bail!("track credits artist truncated");
+        }
+        let artist_str = std::str::from_utf8(&payload[offset..offset + artist_len])
+            .context("track credit artist is not valid UTF-8")?;
+        offset += artist_len;
+        let credits_len = usize::from(u16::from_be_bytes([payload[offset], payload[offset + 1]]));
+        offset += 2;
+        if offset + credits_len > payload.len() {
+            bail!("track credits text truncated");
+        }
+        let credits_str = std::str::from_utf8(&payload[offset..offset + credits_len])
+            .context("track credit text is not valid UTF-8")?;
+        offset += credits_len;
+        if artist_str.is_empty() && credits_str.is_empty() {
+            bail!("track credit entry must set artist or credits");
+        }
+        entries.push(TrackCredit {
+            track_index,
+            artist: (!artist_str.is_empty()).then(|| artist_str.to_string()),
+            credits: (!credits_str.is_empty()).then(|| credits_str.to_string()),
+        });
+    }
+    if offset != payload.len() {
+        bail!("track credits segment has trailing bytes");
+    }
+    Ok(entries)
 }
 
 /// One recording's ISRC, against the track it belongs to.
@@ -1770,6 +2096,11 @@ pub struct TrackIsrc {
 impl RecordDescriptor {
     pub fn b_value(&self) -> f64 {
         f64::from_bits(self.b_value_bits)
+    }
+
+    /// Declared playback speed in RPM, if [`SEGMENT_PLAYBACK_RPM`] was present.
+    pub fn playback_rpm(&self) -> Option<f64> {
+        self.playback_rpm_centi.map(|centi| f64::from(centi) / 100.0)
     }
 
     pub fn cache_encryption(&self) -> Option<&CacheEncryptionDescriptor> {
@@ -2039,8 +2370,87 @@ pub fn tone_clock_map_from_partial_stream(bytes: &[u8]) -> Option<ToneClockDescr
 /// The house hand is anticlockwise; an absent segment means exactly that.
 pub fn spiral_clockwise_from_partial_stream(bytes: &[u8]) -> Option<bool> {
     let payload = segment_from_partial_stream(bytes, SEGMENT_GROOVE_HANDEDNESS)?;
+    if payload.len() != 1 || payload[0] > 1 {
+        return None;
+    }
 
-    payload.first().map(|value| *value != 0)
+    Some(payload[0] == 1)
+}
+
+/// The programme's spiral geometry family, read out of however much of the
+/// stream is in hand.
+///
+/// The lead-out starts on the programme's angle, so a reader that has spilled
+/// into the trailer needs the vari-pitch family before it can trace the
+/// run-out. An absent segment means `SpiralFamily::Archimedean`.
+pub fn spiral_family_from_partial_stream(bytes: &[u8]) -> Option<SpiralFamily> {
+    let payload = segment_from_partial_stream(bytes, SEGMENT_SPIRAL_GEOMETRY)?;
+    decode_spiral_geometry_payload(payload).ok()
+}
+
+fn decode_spiral_geometry_payload(payload: &[u8]) -> Result<SpiralFamily> {
+    if ![17usize, 25, 34, 42, 90].contains(&payload.len()) {
+        bail!("spiral geometry segment has invalid length");
+    }
+    if payload[0] != SPIRAL_FAMILY_VARI_PITCH_CODE {
+        bail!("unsupported spiral family code {}", payload[0]);
+    }
+    let depth = f64::from_bits(u64::from_be_bytes(
+        payload[1..9].try_into().expect("slice length"),
+    ));
+    let seed = u64::from_be_bytes(payload[9..17].try_into().expect("slice length"));
+    let definition = if payload.len() >= 25 {
+        f64::from_bits(u64::from_be_bytes(
+            payload[17..25].try_into().expect("slice length"),
+        ))
+    } else {
+        0.0
+    };
+    let (sheen, placement) = if payload.len() >= 34 {
+        (
+            f64::from_bits(u64::from_be_bytes(
+                payload[25..33].try_into().expect("slice length"),
+            )),
+            record_core::VariPitchPlacement::from_wire_code(payload[33])?,
+        )
+    } else {
+        (0.0, record_core::VariPitchPlacement::Even)
+    };
+    let fire = if payload.len() >= 42 {
+        f64::from_bits(u64::from_be_bytes(
+            payload[34..42].try_into().expect("slice length"),
+        ))
+    } else {
+        0.0
+    };
+    let tuning = if payload.len() == 90 {
+        let field = |at: usize| {
+            f64::from_bits(u64::from_be_bytes(
+                payload[at..at + 8].try_into().expect("slice length"),
+            ))
+        };
+        record_core::VariPitchTuning {
+            wave_one_cycles: field(42),
+            wave_two_cycles: field(50),
+            wave_balance: field(58),
+            dither_frequency: field(66),
+            aura_width: field(74),
+            fire_cycles: field(82),
+        }
+    } else {
+        record_core::VariPitchTuning::default()
+    };
+    let family = SpiralFamily::VariPitch {
+        depth,
+        seed,
+        definition,
+        sheen,
+        placement,
+        fire,
+        tuning,
+    };
+    family.validate()?;
+    Ok(family)
 }
 
 /// One segment's payload, from as much of the stream as is in hand.
@@ -2049,7 +2459,17 @@ pub fn spiral_clockwise_from_partial_stream(bytes: &[u8]) -> Option<bool> {
 /// carry the front of it. It therefore checks no CRC, no segment count and no
 /// completeness.
 fn segment_from_partial_stream(bytes: &[u8], wanted: u8) -> Option<&[u8]> {
-    let body = bytes.get(RECORD_DESCRIPTOR_PREFIX_LENGTH..)?;
+    if bytes.len() < RECORD_DESCRIPTOR_PREFIX_LENGTH
+        || bytes.get(0..4) != Some(RECORD_DESCRIPTOR_MAGIC.as_slice())
+    {
+        return None;
+    }
+    let payload_len = u16::from_be_bytes([bytes[5], bytes[6]]) as usize;
+    if payload_len < RECORD_DESCRIPTOR_PREFIX_LENGTH {
+        return None;
+    }
+    let limit = bytes.len().min(payload_len);
+    let body = bytes.get(RECORD_DESCRIPTOR_PREFIX_LENGTH..limit)?;
     let mut offset = 0usize;
 
     while offset + 3 <= body.len() {
@@ -2473,6 +2893,12 @@ pub fn validate_tone_clock(
 
 /// Pixels a toned-v2 groove of `byte_length` bytes occupies.
 pub fn tone_clock_pixel_count(clock: &ToneClockDescriptor, byte_length: usize) -> Result<usize> {
+    if clock.bits_per_pixel == 0 || clock.bits_per_pixel > 24 {
+        bail!(
+            "tone clock bits_per_pixel must be within 1..=24, got {}",
+            clock.bits_per_pixel
+        );
+    }
     byte_length
         .checked_mul(8)
         .map(|bits| bits.div_ceil(usize::from(clock.bits_per_pixel)))
@@ -2732,6 +3158,12 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
     let mut run_out_tone = None;
     let mut spiral_family = None;
     let mut spiral_clockwise = None;
+    let mut playback_rpm_centi = None;
+    let mut side_topology = None;
+    let mut centre_hole = None;
+    let mut matrix_number = None;
+    let mut composition_copyright = None;
+    let mut track_credits = None;
 
     while offset < body.len() {
         if parsed_segments >= prefix.segment_count {
@@ -2924,73 +3356,11 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
             )?,
             SEGMENT_SPIRAL_GEOMETRY => {
                 if prefix.version != RECORD_DESCRIPTOR_VERSION_HOUSE {
-                    bail!("spiral geometry segment requires descriptor version 3");
+                    bail!(
+                        "spiral geometry segment requires descriptor version {RECORD_DESCRIPTOR_VERSION_HOUSE}"
+                    );
                 }
-                // The segment grew as the house cut did: 17 bytes is the
-                // first v3 shape, 25 adds the groove definition, 34 adds
-                // sheen and the fire's placement, 42 the fire's own depth.
-                // Absent fields decode to what those earlier cuts meant.
-                if ![17usize, 25, 34, 42, 90].contains(&payload.len()) {
-                    bail!("spiral geometry segment has invalid length");
-                }
-                if payload[0] != SPIRAL_FAMILY_VARI_PITCH_CODE {
-                    bail!("unsupported spiral family code {}", payload[0]);
-                }
-                let depth = f64::from_bits(u64::from_be_bytes(
-                    payload[1..9].try_into().expect("slice length"),
-                ));
-                let seed = u64::from_be_bytes(payload[9..17].try_into().expect("slice length"));
-                let definition = if payload.len() >= 25 {
-                    f64::from_bits(u64::from_be_bytes(
-                        payload[17..25].try_into().expect("slice length"),
-                    ))
-                } else {
-                    0.0
-                };
-                let (sheen, placement) = if payload.len() >= 34 {
-                    (
-                        f64::from_bits(u64::from_be_bytes(
-                            payload[25..33].try_into().expect("slice length"),
-                        )),
-                        record_core::VariPitchPlacement::from_wire_code(payload[33])?,
-                    )
-                } else {
-                    (0.0, record_core::VariPitchPlacement::Even)
-                };
-                let fire = if payload.len() >= 42 {
-                    f64::from_bits(u64::from_be_bytes(
-                        payload[34..42].try_into().expect("slice length"),
-                    ))
-                } else {
-                    0.0
-                };
-                let tuning = if payload.len() == 90 {
-                    let field = |at: usize| {
-                        f64::from_bits(u64::from_be_bytes(
-                            payload[at..at + 8].try_into().expect("slice length"),
-                        ))
-                    };
-                    record_core::VariPitchTuning {
-                        wave_one_cycles: field(42),
-                        wave_two_cycles: field(50),
-                        wave_balance: field(58),
-                        dither_frequency: field(66),
-                        aura_width: field(74),
-                        fire_cycles: field(82),
-                    }
-                } else {
-                    record_core::VariPitchTuning::default()
-                };
-                let family = SpiralFamily::VariPitch {
-                    depth,
-                    seed,
-                    definition,
-                    sheen,
-                    placement,
-                    fire,
-                    tuning,
-                };
-                family.validate()?;
+                let family = decode_spiral_geometry_payload(payload)?;
                 assign_once(&mut spiral_family, family, "spiral geometry")?;
             }
             SEGMENT_SILENT_GROOVE_EXTENT => {
@@ -3003,7 +3373,12 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
                 if payload.len() != 1 {
                     bail!("groove handedness segment has invalid length");
                 }
-                assign_once(&mut spiral_clockwise, payload[0] != 0, "groove handedness")?;
+                let clockwise = match payload[0] {
+                    0 => false,
+                    1 => true,
+                    other => bail!("invalid groove handedness value {other}; expected 0 or 1"),
+                };
+                assign_once(&mut spiral_clockwise, clockwise, "groove handedness")?;
             }
             SEGMENT_LEAD_OUT_GEOMETRY => {
                 // Sized rather than versioned, as the silent groove extent is: one
@@ -3033,6 +3408,57 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
                     );
                 }
                 assign_once(&mut lead_out_geometry, payload[0], "lead-out geometry")?;
+            }
+            SEGMENT_PLAYBACK_RPM => {
+                if payload.len() != 2 {
+                    bail!("playback RPM segment has invalid length");
+                }
+                let centi = u16::from_be_bytes([payload[0], payload[1]]);
+                if centi == 0 {
+                    bail!("playback RPM must be positive");
+                }
+                assign_once(&mut playback_rpm_centi, centi, "playback RPM")?;
+            }
+            SEGMENT_SIDE_TOPOLOGY => {
+                assign_once(
+                    &mut side_topology,
+                    decode_side_topology(payload)?,
+                    "side topology",
+                )?;
+            }
+            SEGMENT_CENTRE_HOLE => {
+                if payload.len() != 1 {
+                    bail!("centre hole segment has invalid length");
+                }
+                assign_once(
+                    &mut centre_hole,
+                    CentreHoleKind::from_wire_code(payload[0])?,
+                    "centre hole",
+                )?;
+            }
+            SEGMENT_MATRIX_NUMBER => {
+                if payload.is_empty() || payload.len() > 256 {
+                    bail!("matrix number segment has invalid length");
+                }
+                assign_once(
+                    &mut matrix_number,
+                    decode_text(payload, "matrix number")?,
+                    "matrix number",
+                )?;
+            }
+            SEGMENT_COMPOSITION_COPYRIGHT => {
+                assign_once(
+                    &mut composition_copyright,
+                    decode_composition_copyright(payload)?,
+                    "composition copyright",
+                )?;
+            }
+            SEGMENT_TRACK_CREDITS => {
+                assign_once(
+                    &mut track_credits,
+                    decode_track_credits(payload)?,
+                    "track credits",
+                )?;
             }
             // This build skips a segment type that it does not know.
             //
@@ -3140,6 +3566,12 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
         silent_groove,
         lead_out_geometry_revision: lead_out_geometry.unwrap_or(LEAD_OUT_GEOMETRY_REVISION_DRAFT04),
         run_out_tone,
+        playback_rpm_centi,
+        side_topology,
+        centre_hole,
+        matrix_number,
+        composition_copyright,
+        track_credits: track_credits.unwrap_or_default(),
     };
     // A deferred field is null or signed. A deferred field with no attestation
     // over it makes the record malformed.
@@ -3402,6 +3834,12 @@ mod tests {
             deferred_attestation: None,
             silent_groove: None,
             lead_out_geometry_revision: LEAD_OUT_GEOMETRY_REVISION,
+            playback_rpm_centi: None,
+            side_topology: None,
+            centre_hole: None,
+            matrix_number: None,
+            composition_copyright: None,
+            track_credits: Vec::new(),
         }
     }
 

@@ -313,13 +313,15 @@ fn record_descriptor_bytes_from_rgba(
             .context("record descriptor prefix has no main-groove b_value")?,
     );
     let clockwise = record_descriptor::spiral_clockwise_from_partial_stream(&head).unwrap_or(false);
+    let spiral_family = record_descriptor::spiral_family_from_partial_stream(&head)
+        .unwrap_or(record_core::SpiralFamily::Archimedean);
     // The trailer lies where the record's own lead-out geometry put it.
     let revision = record_descriptor::lead_out_geometry_revision_from_partial_stream(&head);
     let trailer_indices = record_core::build_run_out_spiral_indices_at(
         width,
         height,
         main_b_value,
-        &record_core::SpiralFamily::Archimedean,
+        &spiral_family,
         record_profile,
         cut_inner_radius,
         clockwise,

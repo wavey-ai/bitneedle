@@ -316,8 +316,8 @@ impl TonedConfig {
     /// [`TonedConfig`]: rebuilding a palette from it is deterministic, so
     /// encode and decode sides agree exactly.
     pub fn balanced(base: [u8; 3], max_size_factor: f64) -> Result<Self> {
-        if !(max_size_factor >= 1.0) {
-            bail!("max size factor must be at least 1.0");
+        if !(max_size_factor.is_finite() && max_size_factor >= 1.0) {
+            bail!("max size factor must be finite and at least 1.0");
         }
 
         let cache_key = (base, max_size_factor.to_bits());

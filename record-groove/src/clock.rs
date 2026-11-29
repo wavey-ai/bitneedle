@@ -166,7 +166,8 @@ impl ToneClock {
 
     /// Pixels a payload of `byte_length` bytes occupies.
     pub fn pixel_count(&self, byte_length: usize) -> usize {
-        (byte_length * 8).div_ceil(self.bits_per_pixel as usize)
+        let bits = self.bits_per_pixel.max(1) as usize;
+        byte_length.saturating_mul(8).div_ceil(bits)
     }
 
     /// A ring's slot zero, in radians clockwise from twelve.

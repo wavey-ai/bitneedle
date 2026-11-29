@@ -84,7 +84,8 @@ pub fn parse_chunk_section(
             (None, crc32_start + 4)
         };
 
-        let payload_length = payload_length as usize;
+        let payload_length = usize::try_from(payload_length)
+            .map_err(|_| anyhow::anyhow!("chunk at byte {cursor} length exceeds usize"))?;
         let payload_end = payload_start
             .checked_add(payload_length)
             .ok_or_else(|| anyhow::anyhow!("chunk at byte {cursor} length overflows"))?;

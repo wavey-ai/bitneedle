@@ -6,7 +6,7 @@ BRS1 plus an optional BSC1**.
 BPK1 transports these exact components before PNG rendering.
 
 This README gives explanatory information. The normative specification is
-`draft-bitneedle-picture-record-format-06.txt`.
+`draft-bitneedle-picture-record-format-07.txt`.
 
 ## At a glance
 
@@ -77,12 +77,12 @@ decode exact RGBA
 
 ## Record profiles
 
-| Profile | Spindle radius | Label radius | Lock groove | Payload inner | Payload outer | Outer radius |
+| Profile | Spindle radius | Label radius | Lock groove (Rev 4) | Payload inner | Payload outer | Outer radius |
 |---|---:|---:|---:|---:|---:|---:|
-| `single45` | 12 | 151 | 162.5 | 177 | 280 | 287 |
-| `single45vintage` | 12 | 138 | 149.5 | 177 | 280 | 287 |
-| `ten` | 8 | 114 | 122.0 | 138 | 279 | 287 |
-| `lp` | 7 | 95 | 101.7 | 115 | 281 | 287 |
+| `single45` | 12 | 151 | 158.5 | 177 | 280 | 287 |
+| `single45vintage` | 12 | 138 | 158.5 | 177 | 280 | 287 |
+| `ten` | 8 | 114 | 120.8 | 138 | 279 | 287 |
+| `lp` | 7 | 95 | 100.5 | 115 | 281 | 287 |
 
 Both 7 in profiles additionally carry a 38.1 mm dink at radius 63, with a
 35.1 mm knockout at radius 58 inside it.
@@ -143,7 +143,7 @@ is the pitch of the silent groove band, never its turn count.
 | 4 | Record profile | profile code (`0` single45, `1` lp, `2` ten, `3` single45vintage) | 1 | yes |
 | 5 | Title | UTF-8 | ≤ 96 | no |
 | 6 | Artist | UTF-8 | ≤ 96 | no |
-| 7 | Payload encoding | encoding code (`0` rgb, `1` toned-v1) | 1 | yes |
+| 7 | Payload encoding | encoding code (`0` rgb, `1` toned-v1, `2` toned-v2) | 1 | yes |
 | 8 | Release ID | raw ULID bytes | 16 | no |
 | 9 | Catalog number | UTF-8 | ≤ 1024 | no |
 | 10 | Label | UTF-8 | ≤ 1024 | no |
@@ -165,9 +165,15 @@ is the pitch of the silent groove band, never its turn count.
 | 32 | Tone clock map | versioned binary clockface | variable | with toned-v2 |
 | 33 | Silent groove extent | radii, capacity, encoding, optional claim | 13/21 | no |
 | 34 | Groove handedness | `0` anticlockwise, `1` clockwise | 1 | no |
-| 35 | Lead-out geometry | revision the run-out was drawn by, and its tone | 1/4 | yes |
+| 35 | Lead-out geometry | revision (`4` current) and optional trailer tone | 1/4 | yes |
+| 36 | Playback RPM | `u16be` centi-RPM (e.g. `4500`, `3333`, `7800`) | 2 | no |
+| 37 | Side topology | side label, optional disc number/count, set ID | variable | no |
+| 38 | Centre hole | `0` spindle, `1` dink, `2` knockout, `3` solid | 1 | no |
+| 39 | Matrix number | UTF-8 stamper/run-out etch | 1–256 | no |
+| 40 | Composition copyright | `©` C-line (`u16be` year + UTF-8 holder) | variable | no |
+| 41 | Track credits | count + per-track `(index, artist, credits)` | variable | no |
 
-Types 3, 12, 15, 17–20 and 36 upward are unallocated.
+Types 3, 12, 15, 17–20 and 42 upward are unallocated.
 
 A reader must read segment 35. The run-out is computed from the prefix rather
 than described on the wire, so the constants that draw it are part of the
@@ -632,7 +638,6 @@ JSON here is content inside an item, not structural BSC1 metadata.
 | `BPLP` / `ECLP` wrappers | Native payload entries |
 | Unwrapped single payload | One-entry BRS1 |
 | `BTS1` | `BSC1` |
-| `toned-v1` / `rgbTone` | Direct RGB |
 | Groove patternisation | Removed |
 | `BNPM` reverse map | Removed |
 | Inline JSON release manifest | Binary external-manifest reference |

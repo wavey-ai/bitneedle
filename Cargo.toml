@@ -15,7 +15,6 @@ members = [
   "record-verify",
   "record-sidecar",
   "test-spin",
-  "bitneedle-id",
   "record-wasm",
   "record-cut-wasm",
 ]
