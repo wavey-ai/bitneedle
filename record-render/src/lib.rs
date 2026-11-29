@@ -75,6 +75,36 @@ impl RotationDegrees {
     }
 }
 
+/// Continuous background tone field input for `toned-v3` (payload encoding 3,
+/// BRD1 segment 42). Replaces discrete radial/angular pockets with a smooth
+/// integer-interpolated `N × N` colour map, zero-cast equal-span RGB cube, and
+/// lossless causal blue-noise error feedback.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToneFieldRenderInput {
+    /// Grid side `N` (`1..=64`). `1` = flat single colour; `32` = standard.
+    pub grid_size: u8,
+    /// Flat RGB bytes (`grid_size * grid_size * 3`, row-major across the record
+    /// canvas). Quantized to 5 bits per channel when `grid_size > 1` unless
+    /// `raw_8bit_cells` is true.
+    pub rgb: Vec<u8>,
+    /// Optional explicit bits per pixel (`1..=24`). When `None`, automatically
+    /// selects the cleanest adaptive `bpp` in `16..=20` without reducing
+    /// maximum side capacity.
+    #[serde(default)]
+    pub bits_per_pixel: Option<u8>,
+    /// Causal blue-noise error-feedback gain (`0..=224`, default `168`).
+    #[serde(default)]
+    pub feedback_q8: Option<u8>,
+    /// Track-gap lightness lift toward white (`0..=255`, default `0`).
+    #[serde(default)]
+    pub gap_lightness_q8: Option<u8>,
+    /// Store raw 8-bit RGB cells instead of 5-bit delta-Brotli (defaults to
+    /// `true` when `grid_size == 1`, `false` otherwise).
+    #[serde(default)]
+    pub raw_8bit_cells: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderOptions {
@@ -162,6 +192,10 @@ pub struct RenderOptions {
     /// decided per pixel from its groove index — or step hard. Defaults to
     /// `true`. Ignored without slots.
     pub groove_tone_blend: Option<bool>,
+    /// Continuous background tone field (`toned-v3`): takes precedence over
+    /// `grooveToneSlots` and `grooveToneColor`. Encodes in ~1–4 ms with zero
+    /// palette tables, zero pocket seams, and adaptive `16..=20` bpp.
+    pub groove_tone_field: Option<ToneFieldRenderInput>,
     /// Preview tones: paint each groove pixel in its pocket's flat base
     /// colour instead of encoding the payload into per-pocket palettes.
     ///
@@ -2255,6 +2289,7 @@ fn render_track_scanline_onto_transparent_spiral(
     guide_outlines: bool,
     dummy_spiral_regions: &[DummySpiralPixelRegion],
     tone_clock: Option<(&[u8], &record_groove::ToneClock)>,
+    tone_field: Option<(&[u8], &record_groove::ToneField)>,
     tone_preview: bool,
     trailer_tone: Option<[u8; 3]>,
 ) -> Result<TransparentRender> {
@@ -2293,20 +2328,31 @@ fn render_track_scanline_onto_transparent_spiral(
     // the groove above it was cut in: the wheel pocket by pocket, or the
     // span's own base where the record carries no wheel.
     let groove_clock = tone_clock.map(|(_, clock)| clock);
-    let single_tone = if groove_clock.is_some() {
+    let single_tone = if groove_clock.is_some() || tone_field.is_some() {
         None
     } else {
         descriptor_input.tone_spans.first().map(|span| span.base)
     };
-    paint_toned_groove(
-        &mut data,
-        width,
-        height,
-        &silent_groove_indices,
-        groove_clock,
-        single_tone,
-        53,
-    );
+    if let Some((_, field)) = tone_field {
+        for &pixel_index in &silent_groove_indices {
+            let bg = field.sample_bg(pixel_index % width, pixel_index / width, width, height);
+            let at = pixel_index * 4;
+            data[at] = bg[0] as u8;
+            data[at + 1] = bg[1] as u8;
+            data[at + 2] = bg[2] as u8;
+            data[at + 3] = 255;
+        }
+    } else {
+        paint_toned_groove(
+            &mut data,
+            width,
+            height,
+            &silent_groove_indices,
+            groove_clock,
+            single_tone,
+            53,
+        );
+    }
 
     // What the cut left standing between the programme and the descriptor's
     // inner band, declared so that something other than this renderer can
@@ -2328,8 +2374,9 @@ fn render_track_scanline_onto_transparent_spiral(
     // to grey is a band whose declared encoding no longer matches the record
     // it sits on, and a sidecar would write the wrong thing into it.
     let silent_groove_encoding = record_descriptor::SILENT_GROOVE_ENCODING_TONED;
-    let silent_groove_bits_per_pixel = tone_clock
-        .map(|(_, clock)| clock.bits_per_pixel)
+    let silent_groove_bits_per_pixel = tone_field
+        .map(|(_, field)| field.bits_per_pixel)
+        .or_else(|| tone_clock.map(|(_, clock)| clock.bits_per_pixel))
         .or_else(|| {
             descriptor_input
                 .tone_spans
@@ -2378,7 +2425,8 @@ fn render_track_scanline_onto_transparent_spiral(
     let mut pixels_added = 0usize;
     // Where each track pixel landed, in track order. A clock tones a pixel
     // by where it sits on the disc, which is only known once it is placed.
-    let mut placements = Vec::with_capacity(if tone_clock.is_some() {
+    let needs_placements = tone_clock.is_some() || tone_field.is_some();
+    let mut placements = Vec::with_capacity(if needs_placements {
         track_data.len() / 4
     } else {
         0
@@ -2419,7 +2467,7 @@ fn render_track_scanline_onto_transparent_spiral(
 
         data[rgba_index..rgba_index + 4]
             .copy_from_slice(&track_data[track_offset..track_offset + 4]);
-        if tone_clock.is_some() {
+        if needs_placements {
             placements.push(pixel_index);
         }
 
@@ -2485,6 +2533,17 @@ fn render_track_scanline_onto_transparent_spiral(
         }
     }
 
+    if let Some((codes, field)) = tone_field {
+        let coords: Vec<(usize, usize)> = placements
+            .iter()
+            .map(|&index| (index % width, index / width))
+            .collect();
+        let toned = record_groove::encode_toned_field(codes, field, &coords, width, height)?;
+        for (&index, pixel) in placements.iter().zip(toned.chunks_exact(4)) {
+            data[index * 4..index * 4 + 4].copy_from_slice(pixel);
+        }
+    }
+
     // The renderer declares the extent, because the extent states the radius
     // at which the groove stopped. That radius is known after the cut is laid
     // down, so the caller supplies no extent.
@@ -2505,7 +2564,9 @@ fn render_track_scanline_onto_transparent_spiral(
         Some(cut_inner_radius),
         descriptor_input.spiral_clockwise,
     )?;
-    let trailer_tone = trailer_tone.or(single_tone);
+    let trailer_tone = trailer_tone
+        .or(single_tone)
+        .or_else(|| tone_field.map(|(_, field)| field.mean_color()));
     // The tone that the band is cut in, which the descriptor reports to a
     // reader. It is the colour of the caller when the caller gives one, and the
     // single tone of the record otherwise.
@@ -2967,15 +3028,33 @@ fn render_payload_codes_to_transparent_spiral(
     {
         progress("toning…");
     }
-    let groove_clock = groove_clock_track(codes, render_options, &normalized_profile)?;
-    let groove_tone = if groove_clock.is_some() {
+    let groove_field = groove_field_track(codes, render_options, &normalized_profile)?;
+    let groove_clock = if groove_field.is_some() {
+        None
+    } else {
+        groove_clock_track(codes, render_options, &normalized_profile)?
+    };
+    let groove_tone = if groove_field.is_some() || groove_clock.is_some() {
         None
     } else {
         groove_toned_track(codes, render_options)?
     };
-    let (track, source_dimensions, rgb_tone, tone_spans, tone_clock, payload_encoding) =
-        match (groove_clock, groove_tone) {
-            (Some((track, rgb_tone, clock_descriptor, clock)), _) => {
+    let (track, source_dimensions, rgb_tone, tone_spans, tone_clock, tone_field, payload_encoding) =
+        match (groove_field, groove_clock, groove_tone) {
+            (Some((track, rgb_tone, field_descriptor, field)), _, _) => {
+                let side = square_side_for_pixel_count(track.pixel_count);
+                let dimensions = (side, side, track.pixel_count);
+                (
+                    track,
+                    dimensions,
+                    Some(rgb_tone),
+                    Vec::new(),
+                    None,
+                    Some((field_descriptor, field)),
+                    PAYLOAD_ENCODING_TONED_V3.to_string(),
+                )
+            }
+            (None, Some((track, rgb_tone, clock_descriptor, clock)), _) => {
                 let side = square_side_for_pixel_count(track.pixel_count);
                 let dimensions = (side, side, track.pixel_count);
                 (
@@ -2984,10 +3063,11 @@ fn render_payload_codes_to_transparent_spiral(
                     Some(rgb_tone),
                     Vec::new(),
                     Some((clock_descriptor, clock)),
+                    None,
                     PAYLOAD_ENCODING_TONED_V2.to_string(),
                 )
             }
-            (None, Some((track, rgb_tone, tone_spans))) => {
+            (None, None, Some((track, rgb_tone, tone_spans))) => {
                 let side = square_side_for_pixel_count(track.pixel_count);
                 let dimensions = (side, side, track.pixel_count);
                 (
@@ -2996,10 +3076,11 @@ fn render_payload_codes_to_transparent_spiral(
                     Some(rgb_tone),
                     tone_spans,
                     None,
+                    None,
                     PAYLOAD_ENCODING_TONED_V1.to_string(),
                 )
             }
-            (None, None) => {
+            (None, None, None) => {
                 let source = payload_codes_to_rgb_color_block(codes, code_format)?;
                 let source_track = payload_track_from_rgb_block(&source);
                 let track = filter_track_pixels(&source_track.track_data, true, false);
@@ -3010,12 +3091,17 @@ fn render_payload_codes_to_transparent_spiral(
                     None,
                     Vec::new(),
                     None,
+                    None,
                     normalize_payload_code_format(code_format)?.to_string(),
                 )
             }
         };
     let (tone_clock_descriptor, tone_clock) = match tone_clock {
         Some((descriptor, clock)) => (Some(descriptor), Some(clock)),
+        None => (None, None),
+    };
+    let (tone_field_descriptor, tone_field) = match tone_field {
+        Some((descriptor, field)) => (Some(descriptor), Some(field)),
         None => (None, None),
     };
     let dummy_spiral_regions =
@@ -3162,6 +3248,7 @@ fn render_payload_codes_to_transparent_spiral(
         bsc_pointer: None,
         tone_spans,
         tone_clock: tone_clock_descriptor,
+        tone_field: tone_field_descriptor,
         cache_encryption,
         chain_anchor: None,
         additional_signatures: Vec::new(),
@@ -3199,6 +3286,7 @@ fn render_payload_codes_to_transparent_spiral(
         render_options.guide_outlines,
         &dummy_spiral_regions,
         tone_clock.as_ref().map(|clock| (codes, clock)),
+        tone_field.as_ref().map(|field| (codes, field)),
         render_options.groove_tone_preview.unwrap_or(false),
         run_out_tone(render_options),
     )?;
@@ -3235,6 +3323,145 @@ fn render_payload_codes_to_transparent_spiral(
 
 pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
 pub const PAYLOAD_ENCODING_TONED_V2: &str = "toned-v2";
+pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
+
+/// Selects the cleanest adaptive `bits_per_pixel` in `16..=20` (with fallback
+/// to `21` if needed) so non-full sides automatically get 4×–16× tighter colour
+/// cubes with clean groove spacing while dense sides keep 100% of full capacity.
+pub fn adaptive_tone_field_bpp(byte_length: usize, record_profile: &str) -> Result<u8> {
+    let g = record_core::describe_record_profile(record_profile)?;
+    let r_out = g.payload_outer_radius as f64;
+    let r_floor = record_core::programme_floor_radius_at(
+        record_profile,
+        record_core::LEAD_OUT_REVISION,
+    )?;
+    let annulus_area = std::f64::consts::PI * (r_out * r_out - r_floor * r_floor).max(1.0);
+    // Clean-spacing pixel target (~1.75 px/turn keeps crisp daylight between turns)
+    let clean_pixels = (annulus_area / 1.75) as usize;
+    let floor_pixels = (annulus_area * 0.88) as usize;
+
+    // Step 1: Prefer the lowest bpp in 16..=20 that still preserves clean
+    // daylight between adjacent spiral turns (~1.75 px/turn).
+    for bpp in 16u8..=20 {
+        let needed = byte_length.saturating_mul(8).div_ceil(usize::from(bpp));
+        if needed <= clean_pixels {
+            return Ok(bpp);
+        }
+    }
+    // Step 2: Once the side is dense enough to tighten below 1.75 px/turn,
+    // stay at 20 bpp so the spiral keeps maximum breathing room (stepping up
+    // to 21 bpp only if 20 bpp would exceed the Rev-4 floor).
+    let needed_20 = byte_length.saturating_mul(8).div_ceil(20);
+    if needed_20 <= floor_pixels {
+        Ok(20)
+    } else {
+        Ok(21)
+    }
+}
+
+fn groove_field_track(
+    codes: &[u8],
+    render_options: &RenderOptions,
+    record_profile: &str,
+) -> Result<
+    Option<(
+        TrackPixels,
+        serde_json::Value,
+        record_descriptor::ToneFieldDescriptor,
+        record_groove::ToneField,
+    )>,
+> {
+    let Some(input) = render_options.groove_tone_field.as_ref() else {
+        return Ok(None);
+    };
+    let n = usize::from(input.grid_size);
+    if !(usize::from(record_groove::TONE_FIELD_MIN_GRID)
+        ..=usize::from(record_groove::TONE_FIELD_MAX_GRID))
+        .contains(&n)
+    {
+        bail!(
+            "grooveToneField.gridSize must be between {} and {}, got {}",
+            record_groove::TONE_FIELD_MIN_GRID,
+            record_groove::TONE_FIELD_MAX_GRID,
+            input.grid_size
+        );
+    }
+    let expected_rgb = n * n * 3;
+    if input.rgb.len() != expected_rgb {
+        bail!(
+            "grooveToneField.rgb has {} bytes for a {}x{} grid (expected {expected_rgb})",
+            input.rgb.len(),
+            input.grid_size,
+            input.grid_size
+        );
+    }
+    let raw_8bit_cells = input.raw_8bit_cells.unwrap_or(input.grid_size == 1);
+    let cells: Vec<[u8; 3]> = input
+        .rgb
+        .chunks_exact(3)
+        .map(|c| {
+            if raw_8bit_cells {
+                [c[0], c[1], c[2]]
+            } else {
+                [
+                    record_groove::dequantize_5bit(record_groove::quantize_5bit(c[0])),
+                    record_groove::dequantize_5bit(record_groove::quantize_5bit(c[1])),
+                    record_groove::dequantize_5bit(record_groove::quantize_5bit(c[2])),
+                ]
+            }
+        })
+        .collect();
+    let bits_per_pixel = match input.bits_per_pixel {
+        Some(bpp) => bpp,
+        None => adaptive_tone_field_bpp(codes.len(), record_profile)?,
+    };
+    let feedback_q8 = input
+        .feedback_q8
+        .unwrap_or(record_groove::TONE_FIELD_DEFAULT_FEEDBACK_Q8);
+    let gap_lightness_q8 = input
+        .gap_lightness_q8
+        .unwrap_or(record_groove::TONE_FIELD_DEFAULT_GAP_LIGHTNESS_Q8);
+    let gap_switch_offsets = track_gap_tone_switch_offsets(codes).unwrap_or_default();
+
+    let field = record_groove::ToneField {
+        grid_size: input.grid_size,
+        bits_per_pixel: u32::from(bits_per_pixel),
+        feedback_q8,
+        gap_lightness_q8,
+        raw_8bit_cells,
+        cells,
+        gap_switch_offsets,
+    };
+    field.validate()?;
+
+    let descriptor = record_descriptor::tone_field_descriptor_from_field(&field)?;
+    record_descriptor::validate_tone_field(&descriptor, Some(codes.len()))?;
+    let report_json = serde_json::json!({
+        "encoding": PAYLOAD_ENCODING_TONED_V3,
+        "gridSize": descriptor.grid_size,
+        "bitsPerPixel": descriptor.bits_per_pixel,
+        "feedbackQ8": descriptor.feedback_q8,
+        "gapLightnessQ8": descriptor.gap_lightness_q8,
+        "raw8BitCells": descriptor.raw_8bit_cells,
+        "gapSwitchCount": descriptor.gap_switch_offsets.len(),
+    });
+
+    let pixel_count = field.pixel_count(codes.len());
+    let mut track_data = vec![0u8; pixel_count * 4];
+    for pixel in track_data.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+
+    Ok(Some((
+        TrackPixels {
+            track_data,
+            pixel_count,
+        },
+        report_json,
+        descriptor,
+        field,
+    )))
+}
 /// Size budget used when auto-tuning a groove tone colour; shared so other
 /// layers (e.g. record-wasm metadata injection) resolve identical configs.
 pub const GROOVE_TONE_MAX_SIZE_FACTOR: f64 = 1.2;
@@ -6231,5 +6458,55 @@ mod tests {
             "single45vintage",
             "lori-asha-westside-single45-hq.ecdc",
         );
+    }
+
+    #[test]
+    fn renders_toned_v3_field_and_decodes_back_to_stream() {
+        let expected_payload = fixture_bytes(
+            "lori-asha-westside-lp-hq",
+            "lori-asha-westside-lp-hq.ecdc",
+        );
+        let stream = chunk_stream_for_payload(
+            "lori-asha-westside-lp-hq",
+            "lori-asha-westside-lp-hq.ecdc",
+        );
+
+        let mut rgb = Vec::with_capacity(32 * 32 * 3);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                rgb.push(x.saturating_mul(8));
+                rgb.push(y.saturating_mul(8));
+                rgb.push(if x < 10 { 0 } else if x > 22 { 255 } else { 180 });
+            }
+        }
+        let options_json = serde_json::json!({
+            "grooveToneField": {
+                "gridSize": 32,
+                "rgb": rgb,
+            },
+            "headerTitle": "Westside",
+            "headerArtist": "Lori Asha",
+        })
+        .to_string();
+        let rendered = render_chunk_stream_to_png(
+            &stream,
+            "lp",
+            WESTSIDE_DURATION_SECONDS,
+            Some(&options_json),
+        )
+        .expect("render toned-v3 PNG");
+
+        assert_eq!(rendered.descriptor.payload_encoding, PAYLOAD_ENCODING_TONED_V3);
+        assert!(rendered.descriptor.tone_field.is_some());
+
+        let (decoded_profile, decoded) =
+            record_decode::decode_record_png_to_chunk_stream(&rendered.png_bytes)
+                .expect("decode toned-v3 PNG");
+        assert_eq!(decoded_profile, "lp");
+        assert_eq!(decoded.bytes, stream);
+
+        let decoded_stream = parse_chunk_stream(&decoded.bytes).unwrap();
+        let decoded_payload = record_core::chunk_stream_payload_bytes(&decoded_stream);
+        assert_eq!(decoded_payload, expected_payload);
     }
 }

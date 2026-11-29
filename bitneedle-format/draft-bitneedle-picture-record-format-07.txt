@@ -28,10 +28,11 @@ This document specifies two registered groove geometry families. The
 Archimedean family cuts a constant-pitch spiral (BRD1 version 4). The
 vari-pitch family cuts a seeded modulated spiral (BRD1 version 5).
 
-This document also specifies three registered payload pixel encodings (`rgb`,
-`toned-v1`, and `toned-v2` clockface multi-ring toning), an optional BSC1
-Bitneedle Sidecar container carried through groove and pair-sign modulation of
-auxiliary visual regions, and BPK1, an optional transport package for exact
+This document also specifies four registered payload pixel encodings (`rgb`,
+`toned-v1`, `toned-v2` clockface multi-ring toning, and `toned-v3` continuous
+background tone fields with lossless causal blue-noise feedback), an optional
+BSC1 Bitneedle Sidecar container carried through groove and pair-sign modulation
+of auxiliary visual regions, and BPK1, an optional transport package for exact
 BRD1, BRS1, and BSC1 bytes before raster rendering.
 
 ## Status of This Memo
@@ -82,8 +83,12 @@ changes are:
   single-ring wedges and version 2 multi-ring wheels, `pixel_angle`,
   `pixel_radius`, frozen `blend_unit` and `blend_unit_across` splitmix64
   finalizers, and gap-switch toggling).
-* Section 12.1 adds tag 17 (`tone_clock_map`) to the descriptor identity
-  preimage when present.
+* Section 8.4 specifies `toned-v3` (payload encoding code 3, segment 42 Tone
+  Field Map): continuous `N × N` (`1..=64`) RGB background grid with pure
+  integer bilinear interpolation, O(1) zero-cast equal-span RGB cube coding,
+  and 100% lossless causal blue-noise error feedback.
+* Section 12.1 adds tag 17 (`tone_clock_map`) and tag 18 (`tone_field_map`) to
+  the descriptor identity preimage when present.
 
 Records written under draft-06 (lead-out geometry revision 3) remain readable:
 a decoder reads the revision from segment 35 and traces the corresponding
@@ -1192,9 +1197,10 @@ registered by this document appears at most once.
     | 39   | matrix number            | UTF-8, 1 to 256 bytes (Sec. 7.20)   | no                    |
     | 40   | composition copyright    | u16be year + UTF-8 (Sec. 7.21)      | no                    |
     | 41   | track credits            | count + per-track credits (7.22)    | no                    |
+    | 42   | tone field map           | versioned continuous field (8.4)    | required for toned-v3 |
     +------+--------------------------+-------------------------------------+-----------------------+
 
-Types 3, 12, 15, 17 through 20, and 42 upward are unallocated.
+Types 3, 12, 15, 17 through 20, and 43 upward are unallocated.
 
 Segment 35 is the one exception to the skipping rule of Section 7.3. A decoder
 that does not recognise its value MUST reject the record. Section 7.14 gives
@@ -1233,12 +1239,14 @@ Registered payload-encoding codes are:
     | 0    | rgb      |
     | 1    | toned-v1 |
     | 2    | toned-v2 |
+    | 3    | toned-v3 |
     +------+----------+
 
 A toned-v1 descriptor MUST include exactly one segment 22 carrier map and MUST
-omit segment 32. A toned-v2 descriptor MUST include exactly one segment 32 tone
-clock map and MUST omit segment 22. An rgb descriptor MUST omit both segment 22
-and segment 32.
+omit segments 32 and 42. A toned-v2 descriptor MUST include exactly one segment
+32 tone clock map and MUST omit segments 22 and 42. A toned-v3 descriptor MUST
+include exactly one segment 42 tone field map and MUST omit segments 22 and 32.
+An rgb descriptor MUST omit segments 22, 32, and 42.
 
 ### 7.5 Descriptor CRC-32
 
@@ -1797,7 +1805,78 @@ Each pixel `i` encodes/decodes its `bits_per_pixel`-bit word via the Section
 8.2.1 palette for `slots[cell].(gap_base, gap_luma_tolerance)` when `is_gap` is
 true, or `slots[cell].(base, luma_tolerance)` otherwise.
 
-### 8.4 Payload Length
+### 8.4 toned-v3 (Continuous Tone Field)
+
+Encoding code 3 is `toned-v3`. It replaces discrete lookup-table palettes and
+polar wedges with a continuous `N × N` (`1..=64`) RGB background grid evaluated
+by pure integer bilinear interpolation, O(1) equal-span RGB cube coding, and
+100% lossless causal blue-noise error feedback along the groove.
+
+#### 8.4.1 Segment 42 Wire Layout
+
+    u8       version = 1
+    u8       bits_per_pixel (1..=24)
+    u8       feedback_q8 (0..=224; house default 168)
+    u8       gap_lightness_q8 (0..=255; 0 keeps gaps seamless)
+    u8       grid_size N (1..=64; 1 = flat single tone, 32 = standard)
+    u8       flags (bit 0 = raw_8bit_cells; other bits MUST be 0)
+    varuint  cell_payload_length
+    bytes    cell_payload (N*N*3 raw RGB bytes if bit 0 set; else Brotli-
+             compressed scanline 5-bit delta values in 0..=31, where each
+             channel q5 = (prev_q5 + delta) & 31 and rgb = (q5 * 255 + 15) / 31)
+    varuint  gap_switch_count
+    varuint  gap_switch_offsets[gap_switch_count] (strictly increasing, > 0)
+
+#### 8.4.2 Equal-Span Cube and Pure-Integer Bilinear Interpolation
+
+For any `bits_per_pixel` in `1..=24`, let `target = 1 << bits_per_pixel` and
+let `s` be the smallest positive integer with `s^3 >= target`. Set `(r, g, b)
+= (s, s, s)`; if `b > 1` and `r * g * (b - 1) >= target`, decrement `b`; then
+if `g > 1` and `r * (g - 1) * b >= target`, decrement `g`. This yields unique
+equal-within-one channel widths (e.g., `41×40×40` at 16 bpp, `64×64×64` at 18
+bpp, `102×102×101` at 20 bpp) with zero colour bias against `0` or `255`.
+
+For groove pixel `i` at integer raster coordinates `(x, y)` on a `width × height`
+canvas:
+
+    if N == 1:
+        bg = cells[0]
+    else:
+        fx = clamp(((x * 2 + 1) * N * 256) / (width * 2) - 128, 0, (N - 1) * 256)
+        fy = clamp(((y * 2 + 1) * N * 256) / (height * 2) - 128, 0, (N - 1) * 256)
+        gx0 = fx >> 8; gx1 = min(gx0 + 1, N - 1); wx = fx & 255
+        gy0 = fy >> 8; gy1 = min(gy0 + 1, N - 1); wy = fy & 255
+        for each channel ch in {R, G, B}:
+            top = c[gy0,gx0][ch] * (256 - wx) + c[gy0,gx1][ch] * wx
+            bot = c[gy1,gx0][ch] * (256 - wx) + c[gy1,gx1][ch] * wx
+            bg[ch] = (top * (256 - wy) + bot * wy + 32768) >> 16
+
+    if gap_lightness_q8 > 0 and is_gap(i):
+        bg[ch] = bg[ch] + (((255 - bg[ch]) * gap_lightness_q8 + 128) >> 8)
+
+#### 8.4.3 Causal Blue-Noise Coding
+
+Initialize `err = [0, 0, 0]` before pixel 0. For each pixel `i` carrying
+MSB-first `bits_per_pixel`-bit word `w`:
+
+    target[ch] = clamp(bg[ch] - ((err[ch] * feedback_q8) >> 8), 0, 255)
+    lo[ch]     = clamp(target[ch] - span[ch] / 2, 0, 256 - span[ch])
+
+    Encode:
+        dg = w % span_g;  rem = w / span_g
+        dr = rem % span_r; db = rem / span_r
+        rgb = (lo_r + dr, lo_g + dg, lo_b + db)
+
+    Decode:
+        dr = r - lo_r; dg = g - lo_g; db = b - lo_b
+        MUST verify 0 <= d_c < span_c for each channel
+        w = dg + span_g * (dr + span_r * db)
+        MUST verify w < (1 << bits_per_pixel)
+
+    Update (identical on both encoder and decoder):
+        err[ch] = clamp(rgb[ch] - bg[ch], -96, 96)
+
+### 8.5 Payload Length
 
 For every registered payload encoding, BRD1 segment 2 is authoritative. A
 decoder MUST recover exactly that number of bytes and MUST reject a record when
@@ -2316,6 +2395,10 @@ The preimage is:
         u8    17
         u32be byte length of encoded segment 32
         raw   encoded segment 32 bytes
+    tone field map (18), when payload encoding is toned-v3:
+        u8    18
+        u32be byte length of encoded segment 42
+        raw   encoded segment 42 bytes
 
 The byte 0x01 after the descriptor version is a constant.
 

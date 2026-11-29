@@ -143,7 +143,7 @@ is the pitch of the silent groove band, never its turn count.
 | 4 | Record profile | profile code (`0` single45, `1` lp, `2` ten, `3` single45vintage) | 1 | yes |
 | 5 | Title | UTF-8 | ≤ 96 | no |
 | 6 | Artist | UTF-8 | ≤ 96 | no |
-| 7 | Payload encoding | encoding code (`0` rgb, `1` toned-v1, `2` toned-v2) | 1 | yes |
+| 7 | Payload encoding | encoding code (`0` rgb, `1` toned-v1, `2` toned-v2, `3` toned-v3) | 1 | yes |
 | 8 | Release ID | raw ULID bytes | 16 | no |
 | 9 | Catalog number | UTF-8 | ≤ 1024 | no |
 | 10 | Label | UTF-8 | ≤ 1024 | no |
@@ -172,8 +172,9 @@ is the pitch of the silent groove band, never its turn count.
 | 39 | Matrix number | UTF-8 stamper/run-out etch | 1–256 | no |
 | 40 | Composition copyright | `©` C-line (`u16be` year + UTF-8 holder) | variable | no |
 | 41 | Track credits | count + per-track `(index, artist, credits)` | variable | no |
+| 42 | Tone field map | `toned-v3` continuous `N×N` field + blue-noise | variable | with toned-v3 |
 
-Types 3, 12, 15, 17–20 and 42 upward are unallocated.
+Types 3, 12, 15, 17–20 and 43 upward are unallocated.
 
 A reader must read segment 35. The run-out is computed from the prefix rather
 than described on the wire, so the constants that draw it are part of the
