@@ -1,8 +1,8 @@
 use anyhow::{bail, Context, Result};
 use bytes2rgb::rgba_to_bytes as track_rgba_to_bytes;
 use bytes2rgb::{
-    decode_toned_clock_raster, decode_toned_field, decode_toned_spans, ClockSlot, ToneClock,
-    ToneField, ToneOrdering as BytesToneOrdering, ToneSpan, TonedConfig,
+    decode_toned_field, decode_toned_spans, ToneField, ToneOrdering as BytesToneOrdering,
+    ToneSpan, TonedConfig,
 };
 use record_core::{
     build_lead_in_spiral_indices, known_record_profile_names, normalize_record_profile_name,
@@ -13,7 +13,6 @@ use record_descriptor::{
 };
 
 pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
-pub const PAYLOAD_ENCODING_TONED_V2: &str = "toned-v2";
 pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
 
 #[derive(Debug, Clone)]
@@ -61,74 +60,6 @@ fn decode_toned_track_to_bytes(
         .collect();
 
     decode_toned_spans(track_data, &spans).context("failed to decode toned-v1 groove pixels")
-}
-
-fn bytes_tone_ordering(ordering: DescriptorToneOrdering) -> BytesToneOrdering {
-    match ordering {
-        DescriptorToneOrdering::BaseProximity => BytesToneOrdering::BaseProximity,
-        DescriptorToneOrdering::ChromaProximity => BytesToneOrdering::ChromaProximity,
-    }
-}
-
-/// The wheel as the groove encoder takes it.
-///
-/// A version 1 map comes back from the descriptor with its one ring written
-/// out, so no caller has to know which version it was.
-fn tone_clock_from_descriptor(clock: &record_descriptor::ToneClockDescriptor) -> ToneClock {
-    ToneClock {
-        rings: clock.ring_slots(),
-        span: clock.span,
-        rotation_centidegrees: clock.rotation_centidegrees.clone(),
-        blend: clock.blend,
-        bits_per_pixel: u32::from(clock.bits_per_pixel),
-        ordering: bytes_tone_ordering(clock.ordering),
-        slots: clock
-            .slots
-            .iter()
-            .map(|slot| ClockSlot {
-                base: slot.base,
-                luma_tolerance: slot.luma_tolerance,
-                gap_base: slot.gap_base,
-                gap_luma_tolerance: slot.gap_luma_tolerance,
-            })
-            .collect(),
-        gap_switch_offsets: clock.gap_switch_offsets.clone(),
-    }
-}
-
-/// Decodes a toned-v2 groove. Each lifted pixel's slot follows from where it
-/// sits on the raster — its angle about the centre, in the record's frame —
-/// and its index in the groove, so the raster indices the walk visited are
-/// all the decoder needs beyond the wheel itself.
-fn decode_clock_toned_track_to_bytes(
-    track_data: &[u8],
-    pixel_indices: &[usize],
-    width: usize,
-    height: usize,
-    clock: &record_descriptor::ToneClockDescriptor,
-    expected_byte_length: Option<usize>,
-) -> Result<Vec<u8>> {
-    record_descriptor::validate_tone_clock(clock, expected_byte_length)
-        .context("invalid toned-v2 tone clock")?;
-    let wheel = tone_clock_from_descriptor(clock);
-    // A payload that came in over its nominal keeps writing past the cut;
-    // whatever was lifted beyond the declared length is padding to the wheel.
-    let needed = expected_byte_length
-        .map(|length| record_descriptor::tone_clock_pixel_count(clock, length))
-        .transpose()?
-        .unwrap_or(pixel_indices.len())
-        .min(pixel_indices.len());
-    // The decode reads the angle and the distance off the raster index it was
-    // handed, so no angle or radius vectors are built here.
-    decode_toned_clock_raster(
-        &track_data[..needed * 4],
-        &wheel,
-        width,
-        height,
-        &pixel_indices[..needed],
-        expected_byte_length,
-    )
-    .context("failed to decode toned-v2 groove pixels")
 }
 
 fn decode_field_toned_track_to_bytes(
@@ -511,20 +442,6 @@ fn chunk_stream_from_rgba(
         }
         PAYLOAD_ENCODING_TONED_V1 => {
             decode_toned_track_to_bytes(&track_data, &descriptor.tone_spans, resolved_byte_length)?
-        }
-        PAYLOAD_ENCODING_TONED_V2 => {
-            let clock = descriptor
-                .tone_clock
-                .as_ref()
-                .context("toned-v2 record descriptor has no tone clock")?;
-            decode_clock_toned_track_to_bytes(
-                &track_data,
-                &pixel_indices,
-                width,
-                height,
-                clock,
-                resolved_byte_length,
-            )?
         }
         PAYLOAD_ENCODING_TONED_V3 => {
             let field = descriptor

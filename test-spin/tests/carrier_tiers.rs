@@ -36,13 +36,22 @@ fn payload() -> Vec<u8> {
         .collect()
 }
 
-/// A pressed record with a wheel, so its silent groove and trailer carry a palette.
+/// A pressed record with a continuous toned-v3 field, so its silent groove and
+/// trailer carry colour.
 fn press_toned(payload: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(32 * 32 * 3);
+    for y in 0..32u8 {
+        for x in 0..32u8 {
+            rgb.push(96 + x.saturating_mul(2));
+            rgb.push(72 + y.saturating_mul(2));
+            rgb.push(58);
+        }
+    }
     let options = serde_json::json!({
-        "grooveToneSlots": [
-            "#6d4b3a", "#7a5a44", "#8a6b52", "#5c3f31",
-            "#6f5140", "#7d6149", "#8f7358", "#63483a"
-        ],
+        "grooveToneField": {
+            "gridSize": 32,
+            "rgb": rgb,
+        },
     })
     .to_string();
 

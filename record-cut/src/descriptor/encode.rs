@@ -56,8 +56,6 @@ pub struct RecordDescriptorInput {
     pub signed_release_reference: Option<SignedReleaseReference>,
     pub bsc_pointer: Option<Vec<u8>>,
     pub tone_spans: Vec<ToneSpanDescriptor>,
-    /// The clockface for a toned-v2 groove; `None` for every other encoding.
-    pub tone_clock: Option<record_descriptor::ToneClockDescriptor>,
     /// The continuous background tone field for a toned-v3 groove; `None` for
     /// every other encoding.
     pub tone_field: Option<record_descriptor::ToneFieldDescriptor>,
@@ -373,9 +371,6 @@ pub fn encode_segmented_body(descriptor: &RecordDescriptorInput) -> Result<(Vec<
             if !descriptor.tone_spans.is_empty() {
                 bail!("rgb payload encoding must not include tone spans");
             }
-            if descriptor.tone_clock.is_some() {
-                bail!("rgb payload encoding must not include a tone clock");
-            }
             if descriptor.tone_field.is_some() {
                 bail!("rgb payload encoding must not include a tone field");
             }
@@ -385,42 +380,18 @@ pub fn encode_segmented_body(descriptor: &RecordDescriptorInput) -> Result<(Vec<
             if descriptor.tone_spans.is_empty() {
                 bail!("toned-v1 payload encoding requires tone spans");
             }
-            if descriptor.tone_clock.is_some() {
-                bail!("toned-v1 payload encoding must not include a tone clock");
-            }
             if descriptor.tone_field.is_some() {
                 bail!("toned-v1 payload encoding must not include a tone field");
             }
             encode_toned_carrier_map(&descriptor.tone_spans, Some(descriptor.stream_byte_length))?
         }
-        record_descriptor::PAYLOAD_ENCODING_TONED_V2 => {
-            if !descriptor.tone_spans.is_empty() {
-                bail!("toned-v2 payload encoding must not include tone spans");
-            }
-            if descriptor.tone_field.is_some() {
-                bail!("toned-v2 payload encoding must not include a tone field");
-            }
-            Vec::new()
-        }
         record_descriptor::PAYLOAD_ENCODING_TONED_V3 => {
             if !descriptor.tone_spans.is_empty() {
                 bail!("toned-v3 payload encoding must not include tone spans");
             }
-            if descriptor.tone_clock.is_some() {
-                bail!("toned-v3 payload encoding must not include a tone clock");
-            }
             Vec::new()
         }
         other => bail!("unsupported canonical payload encoding {other}"),
-    };
-    let tone_clock_map = match (payload_encoding_text, descriptor.tone_clock.as_ref()) {
-        (record_descriptor::PAYLOAD_ENCODING_TONED_V2, Some(clock)) => {
-            record_descriptor::encode_tone_clock_map(clock, Some(descriptor.stream_byte_length))?
-        }
-        (record_descriptor::PAYLOAD_ENCODING_TONED_V2, None) => {
-            bail!("toned-v2 payload encoding requires a tone clock")
-        }
-        _ => Vec::new(),
     };
     let tone_field_map = match (payload_encoding_text, descriptor.tone_field.as_ref()) {
         (record_descriptor::PAYLOAD_ENCODING_TONED_V3, Some(field)) => {
@@ -491,7 +462,6 @@ pub fn encode_segmented_body(descriptor: &RecordDescriptorInput) -> Result<(Vec<
         ),
         (record_descriptor::SEGMENT_GROOVE_HANDEDNESS, handedness),
         (SEGMENT_SPIRAL_GEOMETRY, spiral_geometry),
-        (record_descriptor::SEGMENT_TONE_CLOCK_MAP, tone_clock_map),
         (SEGMENT_TITLE, title),
         (SEGMENT_ARTIST, artist),
         (SEGMENT_RELEASE_ID, release_id),

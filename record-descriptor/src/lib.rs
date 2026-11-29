@@ -15,13 +15,46 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload as AeadPayload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use record_core::{SpiralFamily, SPIRAL_FAMILY_VARI_PITCH_CODE};
-use record_groove::{ClockSlot, ToneClock, TonedPalette};
+use record_groove::{TonedConfig, TonedPalette};
 
-/// The clock a toned band is read with.
-///
-/// [`trailer_clock`] and [`band_clock`] return this type, so a caller that
-/// holds one needs to be able to name it.
-pub use record_groove::ToneClock as BandToneClock;
+/// Single-colour iso-luma encoding used for a toned trailer/sidecar band
+/// (`run_out_tone`, segment 35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrailerTone {
+    pub base: [u8; 3],
+    pub luma_tolerance: u8,
+    pub bits_per_pixel: u32,
+}
+
+impl TrailerTone {
+    pub fn pixel_count(self, byte_length: usize) -> usize {
+        (byte_length * 8).div_ceil(self.bits_per_pixel as usize)
+    }
+
+    pub fn byte_capacity(self, pixel_count: usize) -> usize {
+        pixel_count * self.bits_per_pixel as usize / 8
+    }
+
+    pub fn encode_bytes(self, bytes: &[u8]) -> Result<Vec<u8>> {
+        let palette = TonedPalette::shared(TonedConfig {
+            base: self.base,
+            luma_tolerance: self.luma_tolerance,
+            bits_per_pixel: self.bits_per_pixel,
+            ordering: record_groove::ToneOrdering::default(),
+        })?;
+        Ok(palette.bytes_to_rgba(bytes))
+    }
+
+    pub fn decode_rgba(self, rgba: &[u8], byte_length: usize) -> Result<Vec<u8>> {
+        let palette = TonedPalette::shared(TonedConfig {
+            base: self.base,
+            luma_tolerance: self.luma_tolerance,
+            bits_per_pixel: self.bits_per_pixel,
+            ordering: record_groove::ToneOrdering::default(),
+        })?;
+        palette.rgba_to_bytes(rgba, Some(byte_length))
+    }
+}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::convert::TryInto;
@@ -196,11 +229,8 @@ pub const SEGMENT_SPIRAL_GEOMETRY: u8 = 30;
 /// field. A reader skips this unknown segment instead.
 pub const SEGMENT_ADDITIONAL_SIGNATURES: u8 = 31;
 
-/// toned-v2 only: the clockface the groove is toned by. The disc is divided
-/// into equal angular slots from a rotation, each cut in its own tone; which
-/// slot a pixel is in follows from where it sits on the disc, so the map is
-/// the wheel itself and nothing per pixel. See [`encode_tone_clock_map`].
-pub const SEGMENT_TONE_CLOCK_MAP: u8 = 32;
+// Segment 32 is retired (historical `toned-v2` polar wheel map; replaced by
+// segment 42 `SEGMENT_TONE_FIELD_MAP`).
 
 /// The silent groove: the groove between where the programme stopped and the
 /// descriptor's inner band, and what may be written into it.
@@ -396,8 +426,7 @@ pub const PAYLOAD_ENCODING_RGB: &str = "rgb";
 pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
 pub const PAYLOAD_ENCODING_RGB_CODE: u8 = 0;
 pub const PAYLOAD_ENCODING_TONED_V1_CODE: u8 = 1;
-pub const PAYLOAD_ENCODING_TONED_V2: &str = "toned-v2";
-pub const PAYLOAD_ENCODING_TONED_V2_CODE: u8 = 2;
+// Code 2 is retired (historical `toned-v2` tone clock).
 pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
 pub const PAYLOAD_ENCODING_TONED_V3_CODE: u8 = 3;
 pub const TONE_FIELD_MAP_VERSION: u8 = 1;
@@ -409,24 +438,6 @@ pub const TONED_ORDERING_CHROMA_PROXIMITY: u8 = 1;
 pub const TONED_MIN_BITS_PER_PIXEL: u8 = 1;
 pub const TONED_MAX_BITS_PER_PIXEL: u8 = 24;
 pub const TONED_MAX_SPAN_COUNT: usize = u16::MAX as usize;
-/// Version 1 holds a wheel of wedges: one ring, over the whole depth of the
-/// groove. Version 2 adds the rings, as a slot count per ring and the band that
-/// the rings divide. A v1 map decodes as that one-ring wheel, and an encoder
-/// writes a one-ring wheel as v1. A record with one ring therefore keeps its
-/// bytes.
-pub const TONE_CLOCK_MAP_VERSION: u8 = 2;
-pub const TONE_CLOCK_MAP_VERSION_WEDGES: u8 = 1;
-pub const TONE_CLOCK_MIN_SLOTS: usize = 2;
-pub const TONE_CLOCK_MAX_SLOTS: usize = 64;
-/// Pockets in the whole wheel, across every ring.
-pub const TONE_CLOCK_MAX_CELLS: usize = 256;
-pub const TONE_CLOCK_MAX_RINGS: usize = 8;
-/// The band the rings divide, in ten-thousandths of the half-side.
-pub const TONE_CLOCK_SPAN_UNITS: u32 = 10_000;
-/// Clock rotation is carried in hundredths of a degree, clockwise from
-/// twelve o'clock, so encoder and decoder derive identical radians from one
-/// integer.
-pub const TONE_CLOCK_ROTATION_UNITS_PER_TURN: u32 = 36_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheEncryptionAlgorithm {
@@ -768,7 +779,6 @@ fn cache_encryption_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<
     }
     push_len_prefixed_string(&mut out, 15, descriptor.copyright_holder.as_deref());
     push_spiral_family_identity(&mut out, 16, &descriptor.spiral_family);
-    push_tone_clock_identity(&mut out, 17, descriptor.tone_clock.as_ref())?;
     push_tone_field_identity(&mut out, 18, descriptor.tone_field.as_ref())?;
     Ok(out)
 }
@@ -1096,32 +1106,8 @@ pub fn signed_descriptor_identity_bytes(descriptor: &RecordDescriptor) -> Result
         None => push_u32(&mut out, 0),
     }
     push_spiral_family_identity(&mut out, 16, &descriptor.spiral_family);
-    push_tone_clock_identity(&mut out, 17, descriptor.tone_clock.as_ref())?;
     push_tone_field_identity(&mut out, 18, descriptor.tone_field.as_ref())?;
     Ok(out)
-}
-
-/// Appends the tone clock to an identity preimage, for a record that carries a
-/// clock. A record with a single tone appends nothing, so its identity, and the
-/// signature or cache key derived from that identity, keeps the bytes that it
-/// had before clocks existed. The commitment covers the clock for the reason
-/// that it covers the toned palette: a different wheel gives a different
-/// pressing.
-fn push_tone_clock_identity(
-    out: &mut Vec<u8>,
-    tag: u8,
-    clock: Option<&ToneClockDescriptor>,
-) -> Result<()> {
-    if let Some(clock) = clock {
-        let encoded = encode_tone_clock_map(clock, None)?;
-        out.push(tag);
-        push_u32(
-            out,
-            u32::try_from(encoded.len()).context("tone clock map exceeds u32")?,
-        );
-        out.extend_from_slice(&encoded);
-    }
-    Ok(())
 }
 
 fn push_tone_field_identity(
@@ -1458,84 +1444,6 @@ pub struct ResolvedToneSpan {
     pub ordering: ToneOrdering,
 }
 
-/// One pocket of a tone clock: the tone the track is cut in there and the
-/// lighter tone its track gaps are cut in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToneClockSlotDescriptor {
-    pub base: [u8; 3],
-    pub luma_tolerance: u8,
-    pub gap_base: [u8; 3],
-    pub gap_luma_tolerance: u8,
-}
-
-/// The toned-v2 carrier map: a wheel of equal angular slots, each in its own
-/// tone. A pixel's slot follows from its angle about the disc's centre (in
-/// the record's frame, clockwise from twelve) and its groove index, both of
-/// which a decoder has once it has walked the spiral. Bits per pixel and
-/// ordering are shared by every slot, so the bit stream is one stream and
-/// the groove is exactly as long as a single-tone cut.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToneClockDescriptor {
-    /// Where each ring's slot zero begins, in hundredths of a degree
-    /// clockwise from twelve, innermost first; the rest of a ring's slots
-    /// follow clockwise. One entry turns the wheel as one piece, which is the
-    /// form that a version 1 map carries.
-    pub rotation_centidegrees: Vec<u16>,
-    /// Whether a pixel near a slot boundary may take the tone of the adjacent
-    /// slot, in proportion to its distance from that boundary. The choice is
-    /// deterministic per pixel, and it gives a continuous surface across the
-    /// boundary.
-    pub blend: bool,
-    pub bits_per_pixel: u8,
-    pub ordering: ToneOrdering,
-    /// The slots in each ring, innermost first. `[8, 16]` is eight pockets
-    /// across the inside of the groove band and sixteen around the outside.
-    /// One entry gives a wheel of wedges, which is the form of every clock
-    /// before rings, and an encoder writes it as a version 1 map.
-    #[serde(default = "one_ring")]
-    pub rings: Vec<u32>,
-    /// The band the rings divide, in ten-thousandths of the half-side:
-    /// where the groove starts and where it ends.
-    #[serde(default = "whole_disc")]
-    pub span: (u16, u16),
-    /// Every pocket's tones: innermost ring first, and clockwise from twelve
-    /// within each ring.
-    pub slots: Vec<ToneClockSlotDescriptor>,
-    /// Byte offsets at which the groove alternates between track and gap
-    /// tone, starting in track tone at offset zero. Strictly increasing.
-    pub gap_switch_offsets: Vec<usize>,
-}
-
-/// What a map with no rings written in it means: one, holding every slot.
-fn one_ring() -> Vec<u32> {
-    Vec::new()
-}
-
-/// The band that a map with no band written in it describes: the whole record,
-/// which is the band that a wheel of wedges covers.
-fn whole_disc() -> (u16, u16) {
-    (0, TONE_CLOCK_SPAN_UNITS as u16)
-}
-
-impl ToneClockDescriptor {
-    /// The slots in each ring, with an unwritten `rings` read as the one
-    /// ring holding every slot.
-    pub fn ring_slots(&self) -> Vec<u32> {
-        if self.rings.is_empty() {
-            vec![self.slots.len() as u32]
-        } else {
-            self.rings.clone()
-        }
-    }
-
-    /// Whether this wheel needs the rings written down at all.
-    pub fn has_rings(&self) -> bool {
-        self.ring_slots().len() > 1
-    }
-}
-
 /// One signed-release reference over the release commitment. See
 /// `record_core::commitment::release_commitment`.
 /// `SIGNED_RELEASE_REFERENCE_VERSION` fixes SHA-256 and Ed25519, so the
@@ -1805,9 +1713,6 @@ pub struct RecordDescriptor {
     pub signed_release_reference: Option<SignedReleaseReference>,
     pub bsc_pointer: Option<Vec<u8>>,
     pub tone_spans: Vec<ToneSpanDescriptor>,
-    /// The clockface for a toned-v2 groove; absent for every other encoding.
-    #[serde(default)]
-    pub tone_clock: Option<ToneClockDescriptor>,
     /// The continuous background tone field for a toned-v3 groove; absent for
     /// every other encoding.
     #[serde(default)]
@@ -2187,14 +2092,10 @@ pub const TRAILER_LUMA_TOLERANCES: [u8; 6] = [2, 4, 6, 10, 16, 24];
 pub const TRAILER_BITS_PER_PIXEL: u32 = METADATA_GRAYSCALE_BITS_PER_PIXEL;
 
 /// A clock for a band cut in one tone: two pockets, both that tone.
+/// Single-tone iso-luma encoding for a toned trailer/sidecar band.
 ///
-/// The count is two, because [`record_groove::TONE_CLOCK_MIN_SLOTS`] is two.
-/// Both pockets carry the same colour, so every pixel of the band takes that
-/// tone.
-///
-/// The clock derives from the tone alone, so the wire carries the colour
-/// alone.
-pub fn trailer_clock(tone: [u8; 3]) -> Result<ToneClock> {
+/// Derived from `tone` alone, so the wire carries the colour alone (`run_out_tone`).
+pub fn trailer_clock(tone: [u8; 3]) -> Result<TrailerTone> {
     let luma_tolerance = TRAILER_LUMA_TOLERANCES
         .into_iter()
         .find(|&tolerance| TonedPalette::new(tone, tolerance, TRAILER_BITS_PER_PIXEL).is_ok())
@@ -2207,132 +2108,36 @@ pub fn trailer_clock(tone: [u8; 3]) -> Result<ToneClock> {
                 tone[2]
             )
         })?;
-    let pocket = ClockSlot {
+    Ok(TrailerTone {
         base: tone,
         luma_tolerance,
-        gap_base: tone,
-        gap_luma_tolerance: luma_tolerance,
-    };
-
-    Ok(ToneClock {
-        rotation_centidegrees: vec![0],
-        blend: false,
         bits_per_pixel: TRAILER_BITS_PER_PIXEL,
-        ordering: record_groove::ToneOrdering::default(),
-        rings: vec![2],
-        span: (0, record_groove::TONE_CLOCK_SPAN_UNITS as u16),
-        slots: vec![pocket; 2],
-        gap_switch_offsets: Vec::new(),
     })
 }
 
-/// The clock a trailer was cut with, from as much of the stream as the
-/// lead-in holds.
-///
-/// The tone takes precedence. A record that names a tone for its trailer was
-/// cut matte there, at every programme tone. A record that names no tone gives
-/// the band the wheel of the record.
-pub fn trailer_clock_from_stream_head(head: &[u8]) -> Result<ToneClock> {
-    if let Some(tone) = run_out_tone_from_partial_stream(head) {
-        return trailer_clock(tone);
-    }
-
-    let map = tone_clock_map_from_partial_stream(head)
-        .context("the lead-in carries neither a trailer tone nor a wheel")?;
-
-    Ok(band_clock(&tone_clock_from_map(&map)))
+/// The trailer tone read from as much of the descriptor stream as the lead-in holds.
+pub fn trailer_clock_from_stream_head(head: &[u8]) -> Result<TrailerTone> {
+    let tone = run_out_tone_from_partial_stream(head)
+        .context("the lead-in carries no trailer tone")?;
+    trailer_clock(tone)
 }
 
-/// A wheel in the form that the groove encoder takes. A version 1 map arrives
-/// with its one ring written out, so a caller reads both versions the same
-/// way.
-pub fn tone_clock_from_map(map: &ToneClockDescriptor) -> ToneClock {
-    ToneClock {
-        rings: map.ring_slots(),
-        span: map.span,
-        rotation_centidegrees: map.rotation_centidegrees.clone(),
-        blend: map.blend,
-        bits_per_pixel: u32::from(map.bits_per_pixel),
-        ordering: match map.ordering {
-            ToneOrdering::BaseProximity => record_groove::ToneOrdering::BaseProximity,
-            ToneOrdering::ChromaProximity => record_groove::ToneOrdering::ChromaProximity,
-        },
-        slots: map
-            .slots
-            .iter()
-            .map(|slot| ClockSlot {
-                base: slot.base,
-                luma_tolerance: slot.luma_tolerance,
-                gap_base: slot.gap_base,
-                gap_luma_tolerance: slot.gap_luma_tolerance,
-            })
-            .collect(),
-        gap_switch_offsets: map.gap_switch_offsets.clone(),
-    }
+/// Bytes a band of `pixel_count` pixels holds at this trailer tone's rate.
+pub fn band_byte_capacity(pixel_count: usize, tone: &TrailerTone) -> usize {
+    tone.byte_capacity(pixel_count)
 }
 
-/// The record's wheel, for a band that has no track structure.
-///
-/// The gap switches are byte offsets into the programme. A band that carries
-/// its own stream holds an empty switch list, so every pixel takes the track
-/// tone of its pocket.
-pub fn band_clock(clock: &ToneClock) -> ToneClock {
-    ToneClock {
-        gap_switch_offsets: Vec::new(),
-        ..clock.clone()
-    }
-}
-
-/// Bytes a band of `pixel_count` pixels holds at this clock's rate.
-pub fn band_byte_capacity(pixel_count: usize, clock: &ToneClock) -> usize {
-    pixel_count * clock.bits_per_pixel as usize / 8
-}
-
-/// Where the pixels of a band sit, in the frame a clock reads: angle about
-/// the centre, and distance from it as a fraction of the half-side.
-pub fn band_geometry(width: usize, height: usize, indices: &[usize]) -> (Vec<f64>, Vec<f64>) {
-    let center_x = width as f64 / 2.0;
-    let center_y = height as f64 / 2.0;
-    let angles = indices
-        .iter()
-        .map(|&index| {
-            record_groove::pixel_angle(
-                (index % width) as f64,
-                (index / width) as f64,
-                center_x,
-                center_y,
-            )
-        })
-        .collect();
-    let radii = indices
-        .iter()
-        .map(|&index| {
-            record_groove::pixel_radius(
-                (index % width) as f64,
-                (index / width) as f64,
-                center_x,
-                center_y,
-            )
-        })
-        .collect();
-
-    (angles, radii)
-}
-
-/// A band's bytes, read back through the clock it was cut with.
-///
-/// The band uses the encoding that the programme uses. The pocket of a pixel
-/// gives its palette, and the bit stream runs across the pockets.
+/// A band's bytes, read back through the single-tone iso-luma palette it was cut with.
 pub fn band_bytes_from_toned_rgba(
     rgba: &[u8],
-    width: usize,
-    height: usize,
+    _width: usize,
+    _height: usize,
     indices: &[usize],
-    clock: &ToneClock,
+    tone: &TrailerTone,
     byte_length: usize,
     label: &str,
 ) -> Result<Vec<u8>> {
-    let pixel_count = clock.pixel_count(byte_length);
+    let pixel_count = tone.pixel_count(byte_length);
     if indices.len() < pixel_count {
         bail!("{label} spiral capacity is too small");
     }
@@ -2352,9 +2157,7 @@ pub fn band_bytes_from_toned_rgba(
         pixels.extend_from_slice(&rgba[rgba_index..rgba_index + 4]);
     }
 
-    let (angles, radii) = band_geometry(width, height, taken);
-
-    record_groove::decode_toned_clock(&pixels, clock, &angles, &radii, Some(byte_length))
+    tone.decode_rgba(&pixels, byte_length)
         .with_context(|| format!("{label} is not written in the tone the band was cut in"))
 }
 
@@ -2382,17 +2185,6 @@ pub fn lead_out_geometry_revision_from_partial_stream(bytes: &[u8]) -> u8 {
     segment_from_partial_stream(bytes, SEGMENT_LEAD_OUT_GEOMETRY)
         .and_then(|payload| payload.first().copied())
         .unwrap_or(LEAD_OUT_GEOMETRY_REVISION_DRAFT04)
-}
-
-/// The record's wheel, read out of however much of the stream is in hand.
-///
-/// A trailer cut by the wheel is read with the wheel, which
-/// [`SEGMENT_TONE_CLOCK_MAP`] carries. This function uses the staging that the
-/// tone scan uses.
-pub fn tone_clock_map_from_partial_stream(bytes: &[u8]) -> Option<ToneClockDescriptor> {
-    let payload = segment_from_partial_stream(bytes, SEGMENT_TONE_CLOCK_MAP)?;
-
-    decode_tone_clock_map(payload, None).ok()
 }
 
 /// The programme's hand, read out of however much of the stream is in hand.
@@ -2598,7 +2390,6 @@ pub fn payload_encoding_code(payload_encoding: &str) -> Result<u8> {
     match payload_encoding {
         PAYLOAD_ENCODING_RGB => Ok(PAYLOAD_ENCODING_RGB_CODE),
         PAYLOAD_ENCODING_TONED_V1 => Ok(PAYLOAD_ENCODING_TONED_V1_CODE),
-        PAYLOAD_ENCODING_TONED_V2 => Ok(PAYLOAD_ENCODING_TONED_V2_CODE),
         PAYLOAD_ENCODING_TONED_V3 => Ok(PAYLOAD_ENCODING_TONED_V3_CODE),
         other => bail!("unsupported canonical payload encoding {other}"),
     }
@@ -2608,7 +2399,6 @@ pub fn payload_encoding_from_code(code: u8) -> Result<String> {
     match code {
         PAYLOAD_ENCODING_RGB_CODE => Ok(PAYLOAD_ENCODING_RGB.to_string()),
         PAYLOAD_ENCODING_TONED_V1_CODE => Ok(PAYLOAD_ENCODING_TONED_V1.to_string()),
-        PAYLOAD_ENCODING_TONED_V2_CODE => Ok(PAYLOAD_ENCODING_TONED_V2.to_string()),
         PAYLOAD_ENCODING_TONED_V3_CODE => Ok(PAYLOAD_ENCODING_TONED_V3.to_string()),
         other => bail!("unknown payload encoding code {other}"),
     }
@@ -2849,253 +2639,6 @@ pub fn decode_toned_carrier_map(
 
     resolve_tone_spans(&spans, expected_byte_length)?;
     Ok(spans)
-}
-
-/// Checks a clock is well formed, and — given the stream length — that its
-/// gap switches all fall inside the stream.
-pub fn validate_tone_clock(
-    clock: &ToneClockDescriptor,
-    expected_byte_length: Option<usize>,
-) -> Result<()> {
-    let rings = clock.ring_slots();
-    if rings.is_empty() || rings.len() > TONE_CLOCK_MAX_RINGS {
-        bail!(
-            "tone clock needs between 1 and {TONE_CLOCK_MAX_RINGS} rings, got {}",
-            rings.len()
-        );
-    }
-    for (index, &slots) in rings.iter().enumerate() {
-        if !(TONE_CLOCK_MIN_SLOTS..=TONE_CLOCK_MAX_SLOTS).contains(&(slots as usize)) {
-            bail!(
-                "tone clock ring {index} needs between {TONE_CLOCK_MIN_SLOTS} and \
-                 {TONE_CLOCK_MAX_SLOTS} slots, got {slots}"
-            );
-        }
-    }
-    let cells: usize = rings.iter().map(|&slots| slots as usize).sum();
-    if cells > TONE_CLOCK_MAX_CELLS {
-        bail!("tone clock has {cells} pockets, more than {TONE_CLOCK_MAX_CELLS}");
-    }
-    if clock.slots.len() != cells {
-        bail!(
-            "tone clock has {} tones for {cells} pockets; every pocket takes one",
-            clock.slots.len()
-        );
-    }
-    if clock.span.0 >= clock.span.1 {
-        bail!(
-            "tone clock band runs from {} to {}, which is not a band",
-            clock.span.0,
-            clock.span.1
-        );
-    }
-    if u32::from(clock.span.1) > TONE_CLOCK_SPAN_UNITS {
-        bail!("tone clock band ends at {}, past the record", clock.span.1);
-    }
-    if clock.rotation_centidegrees.is_empty() || clock.rotation_centidegrees.len() > rings.len() {
-        bail!(
-            "tone clock has {} rotations for {} rings",
-            clock.rotation_centidegrees.len(),
-            rings.len()
-        );
-    }
-    for &turn in &clock.rotation_centidegrees {
-        if u32::from(turn) >= TONE_CLOCK_ROTATION_UNITS_PER_TURN {
-            bail!("tone clock rotation {turn} is a full turn or more");
-        }
-    }
-    if !(TONED_MIN_BITS_PER_PIXEL..=TONED_MAX_BITS_PER_PIXEL).contains(&clock.bits_per_pixel) {
-        bail!(
-            "tone clock bits per pixel must be between {TONED_MIN_BITS_PER_PIXEL} and {TONED_MAX_BITS_PER_PIXEL}"
-        );
-    }
-    if clock.gap_switch_offsets.first() == Some(&0) {
-        bail!("tone clock cannot switch to gap tone at byte offset zero");
-    }
-    for pair in clock.gap_switch_offsets.windows(2) {
-        if pair[1] <= pair[0] {
-            bail!("tone clock gap switch offsets must be strictly increasing");
-        }
-    }
-    if let (Some(expected), Some(&last)) = (expected_byte_length, clock.gap_switch_offsets.last()) {
-        if last >= expected {
-            bail!("tone clock gap switch at byte {last} is beyond the {expected}-byte stream");
-        }
-    }
-    Ok(())
-}
-
-/// Pixels a toned-v2 groove of `byte_length` bytes occupies.
-pub fn tone_clock_pixel_count(clock: &ToneClockDescriptor, byte_length: usize) -> Result<usize> {
-    if clock.bits_per_pixel == 0 || clock.bits_per_pixel > 24 {
-        bail!(
-            "tone clock bits_per_pixel must be within 1..=24, got {}",
-            clock.bits_per_pixel
-        );
-    }
-    byte_length
-        .checked_mul(8)
-        .map(|bits| bits.div_ceil(usize::from(clock.bits_per_pixel)))
-        .context("tone clock bit length overflow")
-}
-
-/// Version 1, a wheel of wedges:
-/// `1 || bits_per_pixel || ordering || blend || rotation (u16be) ||
-/// slot_count || slots (base[3] tol gap_base[3] gap_tol)* || gap_switch_count
-/// (varuint) || gap_switch_offsets (varuint)*`.
-///
-/// Version 2, a wheel of rings, differs only in what stands where the slot
-/// count did:
-/// `2 || bits_per_pixel || ordering || blend || rotation (u16be) ||
-/// ring_count || ring_slots (u8)* || span_inner (u16be) || span_outer (u16be)
-/// || pockets (base[3] tol gap_base[3] gap_tol)* || …`
-///
-/// An encoder writes a wheel of one ring as version 1, so a record with one
-/// ring keeps its bytes, and every player that reads version 1 reads it.
-pub fn encode_tone_clock_map(
-    clock: &ToneClockDescriptor,
-    expected_byte_length: Option<usize>,
-) -> Result<Vec<u8>> {
-    validate_tone_clock(clock, expected_byte_length)?;
-
-    let rings = clock.ring_slots();
-    let ringed = clock.has_rings();
-    let mut out = Vec::with_capacity(12 + clock.slots.len() * 8);
-    out.push(if ringed {
-        TONE_CLOCK_MAP_VERSION
-    } else {
-        TONE_CLOCK_MAP_VERSION_WEDGES
-    });
-    out.push(clock.bits_per_pixel);
-    out.push(clock.ordering.wire_code());
-    out.push(u8::from(clock.blend));
-    if ringed {
-        out.push(rings.len() as u8);
-        for &slots in &rings {
-            out.push(slots as u8);
-        }
-        // One rotation per ring, padded from the last given: the rings turn
-        // at their own rates and the map has to say where each one starts.
-        for ring in 0..rings.len() {
-            let at = ring.min(clock.rotation_centidegrees.len() - 1);
-            out.extend_from_slice(&clock.rotation_centidegrees[at].to_be_bytes());
-        }
-        out.extend_from_slice(&clock.span.0.to_be_bytes());
-        out.extend_from_slice(&clock.span.1.to_be_bytes());
-    } else {
-        out.extend_from_slice(&clock.rotation_centidegrees[0].to_be_bytes());
-        out.push(clock.slots.len() as u8);
-    }
-    for slot in &clock.slots {
-        out.extend_from_slice(&slot.base);
-        out.push(slot.luma_tolerance);
-        out.extend_from_slice(&slot.gap_base);
-        out.push(slot.gap_luma_tolerance);
-    }
-    push_varuint(&mut out, clock.gap_switch_offsets.len() as u64);
-    for &offset in &clock.gap_switch_offsets {
-        push_varuint(
-            &mut out,
-            u64::try_from(offset).context("tone clock gap switch offset exceeds u64")?,
-        );
-    }
-    Ok(out)
-}
-
-pub fn decode_tone_clock_map(
-    bytes: &[u8],
-    expected_byte_length: Option<usize>,
-) -> Result<ToneClockDescriptor> {
-    let mut cursor = ByteCursor::new(bytes);
-    let version = cursor.read_u8("tone clock map version")?;
-    if version != TONE_CLOCK_MAP_VERSION && version != TONE_CLOCK_MAP_VERSION_WEDGES {
-        bail!("unsupported tone clock map version {version}");
-    }
-    let bits_per_pixel = cursor.read_u8("tone clock bits per pixel")?;
-    let ordering = ToneOrdering::from_wire_code(cursor.read_u8("tone clock ordering")?)?;
-    let blend = match cursor.read_u8("tone clock blend")? {
-        0 => false,
-        1 => true,
-        other => bail!("tone clock blend flag {other} is not 0 or 1"),
-    };
-    // A v1 map holds one ring with every slot, over the whole record, turned
-    // as one piece. That form is the wheel of wedges. Another reading would
-    // move the pockets of every record already pressed.
-    let (rings, rotation_centidegrees, span) = if version == TONE_CLOCK_MAP_VERSION {
-        let ring_count = usize::from(cursor.read_u8("tone clock ring count")?);
-        if ring_count == 0 || ring_count > TONE_CLOCK_MAX_RINGS {
-            bail!("tone clock declares {ring_count} rings");
-        }
-        let mut rings = Vec::with_capacity(ring_count);
-        for _ in 0..ring_count {
-            rings.push(u32::from(cursor.read_u8("tone clock ring slots")?));
-        }
-        let mut turns = Vec::with_capacity(ring_count);
-        for _ in 0..ring_count {
-            turns.push(cursor.read_u16be("tone clock ring rotation")?);
-        }
-        let inner = cursor.read_u16be("tone clock band inner")?;
-        let outer = cursor.read_u16be("tone clock band outer")?;
-        (rings, turns, (inner, outer))
-    } else {
-        let turn = cursor.read_u16be("tone clock rotation")?;
-        (
-            vec![u32::from(cursor.read_u8("tone clock slot count")?)],
-            vec![turn],
-            whole_disc(),
-        )
-    };
-    let slot_count: usize = rings.iter().map(|&slots| slots as usize).sum();
-    if slot_count > TONE_CLOCK_MAX_CELLS {
-        bail!("tone clock declares {slot_count} pockets");
-    }
-    let mut slots = Vec::with_capacity(slot_count);
-    for _ in 0..slot_count {
-        let base = cursor.read_rgb("tone clock slot base")?;
-        let luma_tolerance = cursor.read_u8("tone clock slot luma tolerance")?;
-        let gap_base = cursor.read_rgb("tone clock slot gap base")?;
-        let gap_luma_tolerance = cursor.read_u8("tone clock slot gap luma tolerance")?;
-        slots.push(ToneClockSlotDescriptor {
-            base,
-            luma_tolerance,
-            gap_base,
-            gap_luma_tolerance,
-        });
-    }
-    let switch_count = cursor.read_varuint("tone clock gap switch count")?;
-    let switch_count =
-        usize::try_from(switch_count).context("tone clock gap switch count exceeds usize")?;
-    if switch_count > cursor.remaining() {
-        bail!("tone clock declares more gap switches than the map can hold");
-    }
-    let mut gap_switch_offsets = Vec::with_capacity(switch_count);
-    for _ in 0..switch_count {
-        gap_switch_offsets.push(
-            usize::try_from(cursor.read_varuint("tone clock gap switch offset")?)
-                .context("tone clock gap switch offset exceeds usize")?,
-        );
-    }
-    if cursor.remaining() != 0 {
-        bail!(
-            "tone clock map contains {} trailing bytes",
-            cursor.remaining()
-        );
-    }
-
-    let clock = ToneClockDescriptor {
-        rotation_centidegrees,
-        blend,
-        bits_per_pixel,
-        ordering,
-        // A v1 map comes back with its one ring written out, so a downstream
-        // caller reads both versions the same way.
-        rings,
-        span,
-        slots,
-        gap_switch_offsets,
-    };
-    validate_tone_clock(&clock, expected_byte_length)?;
-    Ok(clock)
 }
 
 /// Wire descriptor carried by [`SEGMENT_TONE_FIELD_MAP`] (segment 42) for
@@ -3443,7 +2986,6 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
     let mut signed_release_reference = None;
     let mut bsc_pointer = None;
     let mut tone_spans = None;
-    let mut tone_clock = None;
     let mut tone_field = None;
     let mut cache_encryption = None;
     let mut chain_anchor = None;
@@ -3614,12 +3156,6 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
                     bail!("duplicate toned carrier map segment");
                 }
                 tone_spans = Some(decode_toned_carrier_map(payload, None)?);
-            }
-            SEGMENT_TONE_CLOCK_MAP => {
-                if tone_clock.is_some() {
-                    bail!("duplicate tone clock map segment");
-                }
-                tone_clock = Some(decode_tone_clock_map(payload, None)?);
             }
             SEGMENT_CACHE_ENCRYPTION => {
                 if cache_encryption.is_some() {
@@ -3812,9 +3348,6 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
             if !tone_spans.is_empty() {
                 bail!("rgb payload encoding must not include a toned carrier map");
             }
-            if tone_clock.is_some() {
-                bail!("rgb payload encoding must not include a tone clock map");
-            }
             if tone_field.is_some() {
                 bail!("rgb payload encoding must not include a tone field map");
             }
@@ -3823,32 +3356,14 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
             if tone_spans.is_empty() {
                 bail!("toned-v1 payload encoding requires a toned carrier map");
             }
-            if tone_clock.is_some() {
-                bail!("toned-v1 payload encoding must not include a tone clock map");
-            }
             if tone_field.is_some() {
                 bail!("toned-v1 payload encoding must not include a tone field map");
             }
             resolve_tone_spans(&tone_spans, Some(stream_byte_length))?;
         }
-        PAYLOAD_ENCODING_TONED_V2 => {
-            if !tone_spans.is_empty() {
-                bail!("toned-v2 payload encoding must not include a toned carrier map");
-            }
-            if tone_field.is_some() {
-                bail!("toned-v2 payload encoding must not include a tone field map");
-            }
-            let clock = tone_clock
-                .as_ref()
-                .context("toned-v2 payload encoding requires a tone clock map")?;
-            validate_tone_clock(clock, Some(stream_byte_length))?;
-        }
         PAYLOAD_ENCODING_TONED_V3 => {
             if !tone_spans.is_empty() {
                 bail!("toned-v3 payload encoding must not include a toned carrier map");
-            }
-            if tone_clock.is_some() {
-                bail!("toned-v3 payload encoding must not include a tone clock map");
             }
             let field = tone_field
                 .as_ref()
@@ -3882,7 +3397,6 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
         signed_release_reference,
         bsc_pointer,
         tone_spans,
-        tone_clock,
         tone_field,
         cache_encryption,
         chain_anchor,
@@ -4160,7 +3674,6 @@ mod tests {
             signed_release_reference: None,
             bsc_pointer: Some(vec![1, 2, 3, 4]),
             tone_spans: Vec::new(),
-            tone_clock: None,
             tone_field: None,
             cache_encryption: Some(CacheEncryptionDescriptor {
                 version: CACHE_ENCRYPTION_DESCRIPTOR_VERSION,
@@ -4363,11 +3876,11 @@ mod tests {
     fn payload_encoding_codes_round_trip() {
         assert_eq!(payload_encoding_code("rgb").unwrap(), 0);
         assert_eq!(payload_encoding_code("toned-v1").unwrap(), 1);
-        assert_eq!(payload_encoding_code("toned-v2").unwrap(), 2);
+        assert!(payload_encoding_code("toned-v2").is_err());
         assert_eq!(payload_encoding_code("toned-v3").unwrap(), 3);
         assert_eq!(payload_encoding_from_code(0).unwrap(), "rgb");
         assert_eq!(payload_encoding_from_code(1).unwrap(), "toned-v1");
-        assert_eq!(payload_encoding_from_code(2).unwrap(), "toned-v2");
+        assert!(payload_encoding_from_code(2).is_err());
         assert_eq!(payload_encoding_from_code(3).unwrap(), "toned-v3");
         assert!(payload_encoding_from_code(4).is_err());
     }
@@ -4441,109 +3954,6 @@ mod tests {
     }
 
     #[test]
-    fn tone_clock_map_round_trips() {
-        let clock = ToneClockDescriptor {
-            rotation_centidegrees: vec![12_345],
-            blend: true,
-            bits_per_pixel: 20,
-            ordering: ToneOrdering::ChromaProximity,
-            rings: vec![16],
-            span: (0, TONE_CLOCK_SPAN_UNITS as u16),
-            slots: (0..16u8)
-                .map(|k| ToneClockSlotDescriptor {
-                    base: [k * 16, 255 - k * 16, 128],
-                    luma_tolerance: 48 + k,
-                    gap_base: [k * 16 + 8, 255 - k * 16, 140],
-                    gap_luma_tolerance: 48 + k,
-                })
-                .collect(),
-            gap_switch_offsets: vec![1_000, 2_000, 70_000, 71_000],
-        };
-        let bytes = encode_tone_clock_map(&clock, Some(140_000)).unwrap();
-        // One ring encodes as a version 1 map: 7 header bytes, 8 bytes per
-        // slot, and 1 + (2 + 2 + 3 + 3) bytes for the switches. That total
-        // matches the records already pressed.
-        assert_eq!(bytes[0], TONE_CLOCK_MAP_VERSION_WEDGES);
-        assert_eq!(bytes.len(), 7 + 16 * 8 + 11);
-        assert_eq!(decode_tone_clock_map(&bytes, Some(140_000)).unwrap(), clock);
-        assert!(decode_tone_clock_map(&bytes, Some(70_500)).is_err());
-
-        let mut one_slot = clock.clone();
-        one_slot.slots.truncate(1);
-        one_slot.rings = vec![1];
-        assert!(encode_tone_clock_map(&one_slot, None).is_err());
-        let mut spun_too_far = clock.clone();
-        spun_too_far.rotation_centidegrees = vec![36_000];
-        assert!(encode_tone_clock_map(&spun_too_far, None).is_err());
-    }
-
-    /// The house wheel, which is eight pockets inside and sixteen outside,
-    /// round-trips through the map unchanged.
-    #[test]
-    fn a_ringed_tone_clock_map_round_trips() {
-        let clock = ToneClockDescriptor {
-            rotation_centidegrees: vec![4_500, 9_000],
-            blend: true,
-            bits_per_pixel: 20,
-            ordering: ToneOrdering::ChromaProximity,
-            rings: vec![8, 16],
-            span: (3_100, 9_700),
-            slots: (0..24u8)
-                .map(|k| ToneClockSlotDescriptor {
-                    base: [k * 10, 255 - k * 10, 128],
-                    luma_tolerance: 40 + k,
-                    gap_base: [k * 10 + 8, 255 - k * 10, 140],
-                    gap_luma_tolerance: 40 + k,
-                })
-                .collect(),
-            gap_switch_offsets: vec![1_000],
-        };
-        let bytes = encode_tone_clock_map(&clock, Some(140_000)).unwrap();
-        assert_eq!(bytes[0], TONE_CLOCK_MAP_VERSION);
-        // 4 header bytes, then 1 + 2 ring counts, 2 rotations of 2, 4 for
-        // the band, 8 per pocket, and 1 + 2 for the one switch.
-        assert_eq!(bytes.len(), 4 + 1 + 2 + 4 + 4 + 24 * 8 + 3);
-        assert_eq!(clock.rotation_centidegrees, vec![4_500, 9_000]);
-        assert_eq!(decode_tone_clock_map(&bytes, Some(140_000)).unwrap(), clock);
-
-        // The tone count must equal the pocket count.
-        let mut short = clock.clone();
-        short.slots.truncate(23);
-        assert!(encode_tone_clock_map(&short, None).is_err());
-        // The band must have a positive width.
-        let mut inside_out = clock.clone();
-        inside_out.span = (9_700, 3_100);
-        assert!(encode_tone_clock_map(&inside_out, None).is_err());
-    }
-
-    /// A version 1 map, which is the form of every clock-toned record pressed
-    /// so far, reads as a one-ring wheel over the whole disc.
-    #[test]
-    fn a_version_one_map_still_decodes_as_wedges() {
-        let mut bytes = vec![
-            TONE_CLOCK_MAP_VERSION_WEDGES,
-            20,
-            ToneOrdering::ChromaProximity.wire_code(),
-            1,
-        ];
-        bytes.extend_from_slice(&1_250u16.to_be_bytes());
-        bytes.push(4);
-        for k in 0..4u8 {
-            bytes.extend_from_slice(&[k, k, k]);
-            bytes.push(16);
-            bytes.extend_from_slice(&[k, k, k]);
-            bytes.push(16);
-        }
-        bytes.push(0);
-        let clock = decode_tone_clock_map(&bytes, None).unwrap();
-        assert_eq!(clock.rings, vec![4]);
-        assert_eq!(clock.span, (0, TONE_CLOCK_SPAN_UNITS as u16));
-        assert!(!clock.has_rings());
-        // And it re-encodes to exactly the bytes it came from.
-        assert_eq!(encode_tone_clock_map(&clock, None).unwrap(), bytes);
-    }
-
-    #[test]
     fn tone_field_map_round_trips() {
         // 32x32 Brotli-compressed 5-bit field
         let cells: Vec<[u8; 3]> = (0..1024)
@@ -4585,38 +3995,6 @@ mod tests {
         assert_ne!(
             signed_descriptor_identity_bytes(&plain).unwrap(),
             signed_descriptor_identity_bytes(&fielded).unwrap()
-        );
-    }
-
-    #[test]
-    fn tone_clock_is_inside_the_identity_only_when_present() {
-        let plain = test_descriptor(vec![1; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let mut clocked = plain.clone();
-        clocked.tone_clock = Some(ToneClockDescriptor {
-            rotation_centidegrees: vec![0],
-            blend: false,
-            bits_per_pixel: 20,
-            ordering: ToneOrdering::ChromaProximity,
-            rings: vec![2],
-            span: (0, TONE_CLOCK_SPAN_UNITS as u16),
-            slots: vec![
-                ToneClockSlotDescriptor {
-                    base: [1, 2, 3],
-                    luma_tolerance: 8,
-                    gap_base: [4, 5, 6],
-                    gap_luma_tolerance: 8,
-                };
-                2
-            ],
-            gap_switch_offsets: Vec::new(),
-        });
-        let plain_identity = signed_descriptor_identity_bytes(&plain).unwrap();
-        let clocked_identity = signed_descriptor_identity_bytes(&clocked).unwrap();
-        assert!(clocked_identity.starts_with(&plain_identity));
-        assert!(clocked_identity.len() > plain_identity.len());
-        assert_ne!(
-            cache_encryption_identity_bytes(&plain).unwrap(),
-            cache_encryption_identity_bytes(&clocked).unwrap()
         );
     }
 

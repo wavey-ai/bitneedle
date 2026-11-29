@@ -48,33 +48,6 @@ use record_core::LEAD_IN_TURNS;
 
 const LEAD_IN_OUTER_EDGE_INSET: i32 = 1;
 
-/// A wheel's rotation: one for all of it, or one per ring.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-pub enum RotationDegrees {
-    Whole(f64),
-    PerRing(Vec<f64>),
-}
-
-impl RotationDegrees {
-    /// The rotation of each of `rings` rings, padded from the last given.
-    fn per_ring(&self, rings: usize) -> Vec<f64> {
-        let given: &[f64] = match self {
-            Self::Whole(one) => std::slice::from_ref(one),
-            Self::PerRing(many) => many,
-        };
-        (0..rings)
-            .map(|ring| {
-                given
-                    .get(ring)
-                    .or_else(|| given.last())
-                    .copied()
-                    .unwrap_or(0.0)
-            })
-            .collect()
-    }
-}
-
 /// Continuous background tone field input for `toned-v3` (payload encoding 3,
 /// BRD1 segment 42). Replaces discrete radial/angular pockets with a smooth
 /// integer-interpolated `N × N` colour map, zero-cast equal-span RGB cube, and
@@ -153,70 +126,13 @@ pub struct RenderOptions {
     /// limit, before gamut mapping). Defaults to `0.2`. Has no effect
     /// unless `groove_tone_color` is also set.
     pub gap_tone_lightness: Option<f64>,
-    /// Clockface tones: CSS hex colours, one per slot, 2–64 of them. The
-    /// disc is divided into that many equal angular slots; slot zero begins
-    /// at `grooveToneRotationDegrees` clockwise from twelve o'clock and the
-    /// rest follow clockwise, so the app's picker can run once per slot of
-    /// the artwork and hand the results straight over. When set, the payload
-    /// is encoded "toned-v2" — every slot at the same bits per pixel, so the
-    /// groove is exactly as long as a single-tone cut — and this takes
-    /// precedence over `grooveToneColor`. Track gaps lighten per slot as
-    /// `gapToneLightness` describes.
-    pub groove_tone_slots: Option<Vec<String>>,
-    /// The slots in each ring of the wheel, innermost first — `[8, 16]` is
-    /// eight pockets across the inside of the groove band and sixteen around
-    /// the outside, and `grooveToneSlots` then carries twenty-four colours,
-    /// innermost ring first and clockwise from twelve within each ring.
-    ///
-    /// Defaults to one ring holding every slot, which is what a wheel was
-    /// before it had rings and is written as a version 1 clock map. The band
-    /// the rings divide is the groove's own, taken from the record profile:
-    /// a ring has to be a band of groove or it has nothing to tone.
-    ///
-    /// Capacity is untouched by any of it. Every pocket's palette carries
-    /// the same bits per pixel and the bit stream runs continuously across
-    /// them, so the groove is exactly as long as a single-tone cut.
-    pub groove_tone_rings: Option<Vec<u32>>,
-    /// Where slot zero begins, in degrees clockwise from twelve o'clock.
-    ///
-    /// One number turns the whole wheel. An array turns each ring on its own,
-    /// innermost first, padded from the last given — which is how the rings
-    /// are made to turn at different rates, so the alignment between them
-    /// changes with the spin instead of the wheel reading as one stamped
-    /// shape however far it is turned.
-    ///
-    /// Defaults to `0`. Ignored without slots.
-    pub groove_tone_rotation_degrees: Option<RotationDegrees>,
-    /// Whether neighbouring slots run into each other — a pixel near a
-    /// boundary takes the neighbour's tone in proportion to its nearness,
-    /// decided per pixel from its groove index — or step hard. Defaults to
-    /// `true`. Ignored without slots.
-    pub groove_tone_blend: Option<bool>,
     /// Continuous background tone field (`toned-v3`): takes precedence over
-    /// `grooveToneSlots` and `grooveToneColor`. Encodes in ~1–4 ms with zero
-    /// palette tables, zero pocket seams, and adaptive `16..=20` bpp.
+    /// `grooveToneColor`. Encodes in ~1–4 ms with zero palette tables, zero
+    /// pocket seams, and adaptive `16..=20` bpp.
     pub groove_tone_field: Option<ToneFieldRenderInput>,
-    /// Preview tones: paint each groove pixel in its pocket's flat base
-    /// colour instead of encoding the payload into per-pocket palettes.
-    ///
-    /// The placement is the real one — same rings, span, rotations, blend
-    /// and gap pattern, and the same bits per pixel, so the spiral is the
-    /// same length and the pockets sit where the press puts them — but no
-    /// palette is built and no bit is packed, which is the part of a
-    /// many-pocket cut that costs. A progressive redraw lands in about the
-    /// time of the spiral trace plus the PNG.
-    ///
-    /// A preview carries no payload and cannot prove it reads: the facade
-    /// skips its decode-and-compare when this is set, whatever `verify`
-    /// says. Never kept, never pressed.
-    pub groove_tone_preview: Option<bool>,
     /// Decode the pressed groove back and compare bytes before handing the
     /// PNG over. On by default: a press that cannot prove it reads is not a
-    /// press. A live cut that is looked at and never kept — the wheel lab's
-    /// CUT disc, which cuts again on every move of the hand — passes `false`
-    /// and skips the second half of the work; the pixels are the same either
-    /// way, only the proof is skipped. A preview skips the proof whatever
-    /// this says.
+    /// press. Live editor previews may pass `false` to skip verification.
     pub verify: Option<bool>,
     /// The tone the trailer is cut in: the coarse run-out rings and the lock
     /// groove, as one CSS hex colour.
@@ -470,8 +386,8 @@ pub struct RenderPayload {
     /// Resolved groove tone span tuples
     /// (`[byteOffset, byteLength, baseRgbHex, lumaTolerance, bitsPerPixel, ordering]`),
     /// byte offsets relative to the first byte after the raw BRS1 prefix.
-    /// For a clock-toned (toned-v2) groove this is instead the resolved
-    /// `ToneClockDescriptor` as a JSON object.
+    /// For a field-toned (`toned-v3`) groove this is the resolved
+    /// `ToneFieldDescriptor` summary as a JSON object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rgb_tone: Option<serde_json::Value>,
     pub validation: ValidationPayload,
@@ -716,10 +632,8 @@ pub fn render_payload_codes_to_png_with_progress(
     // tones, which carry no payload by design and so have nothing to
     // reconstruct — and when the caller passes `verify: false`: a live cut
     // that is looked at and never kept.
-    let preview = render_options.groove_tone_preview.unwrap_or(false);
     if codes.starts_with(record_core::RECORD_STREAM_MAGIC)
         && render_options.verify.unwrap_or(true)
-        && !preview
     {
         progress("proving…");
         verify_rendered_record_roundtrip(&png_bytes, &normalized_profile, codes)
@@ -2048,44 +1962,22 @@ fn run_out_tone(render_options: &RenderOptions) -> Option<[u8; 3]> {
 /// Flat and opaque, as the programme's own pixels are.
 fn paint_toned_groove(
     data: &mut [u8],
-    width: usize,
-    height: usize,
     indices: &[usize],
-    clock: Option<&record_groove::ToneClock>,
     tone: Option<[u8; 3]>,
     salt: usize,
 ) {
-    if tone.is_none() && clock.is_none() {
+    let Some(base) = tone else {
         paint_unused_metadata_groove(data, indices, 0, salt, 0);
         return;
-    }
+    };
 
-    let center_x = width as f64 / 2.0;
-    let center_y = height as f64 / 2.0;
-
-    for (sequence, &pixel_index) in indices.iter().enumerate() {
+    for &pixel_index in indices {
         let Some(rgba_index) = pixel_index.checked_mul(4) else {
             continue;
         };
         if rgba_index + 3 >= data.len() {
             continue;
         }
-
-        let base = match (tone, clock) {
-            (Some(tone), _) => tone,
-            (None, Some(clock)) => {
-                let x = (pixel_index % width) as f64;
-                let y = (pixel_index / width) as f64;
-                let angle = record_groove::pixel_angle(x, y, center_x, center_y);
-                // Both bands sit inside the wheel's span, which reaches
-                // the label, so each takes the ring it is actually in.
-                let away = record_groove::pixel_radius(x, y, center_x, center_y);
-                clock.slots[clock.cell_index(sequence, angle, away)].base
-            }
-            // Unreachable: a band with neither took the grey dither above.
-            (None, None) => continue,
-        };
-
         data[rgba_index..rgba_index + 3].copy_from_slice(&base);
         data[rgba_index + 3] = 255;
     }
@@ -2098,7 +1990,7 @@ fn paint_descriptor_spiral(
     record_profile: &str,
     main_b_value: f64,
     descriptor: &RecordDescriptorInput,
-    trailer: Option<(&[usize], &record_groove::ToneClock)>,
+    trailer: Option<(&[usize], &record_descriptor::TrailerTone)>,
 ) -> Result<RecordDescriptor> {
     let lead_in_indices = build_lead_in_spiral_indices(width, height, record_profile)?;
 
@@ -2108,8 +2000,8 @@ fn paint_descriptor_spiral(
     // falls on a byte, so each band packs its own bits.
     let lead_in_capacity =
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
-    let trailer_capacity = trailer.map_or(0, |(indices, clock)| {
-        record_descriptor::band_byte_capacity(indices.len(), clock)
+    let trailer_capacity = trailer.map_or(0, |(indices, tone)| {
+        record_descriptor::band_byte_capacity(indices.len(), tone)
     });
 
     let descriptor_bytes = record_cut::descriptor::encode_record_descriptor_stream(
@@ -2127,19 +2019,14 @@ fn paint_descriptor_spiral(
     paint_unused_metadata_groove(data, &lead_in_indices, written_pixels, 17, fade_pixels);
 
     if head < descriptor_bytes.len() {
-        let Some((indices, clock)) = trailer else {
+        let Some((indices, tone)) = trailer else {
             bail!("the descriptor overran the lead-in and this record has no trailer to hold it");
         };
-        // The trailer is read with the tone or the wheel, and both are
-        // segments. A segment past the lead-in is one the reader cannot
-        // reach before it needs it.
         let head_bytes = &descriptor_bytes[..head];
-        if record_descriptor::run_out_tone_from_partial_stream(head_bytes).is_none()
-            && record_descriptor::tone_clock_map_from_partial_stream(head_bytes).is_none()
-        {
+        if record_descriptor::run_out_tone_from_partial_stream(head_bytes).is_none() {
             bail!(
-                "the descriptor spills into the trailer, and neither the trailer's tone nor \
-                 the record's wheel fits in the lead-in"
+                "the descriptor spills into the trailer, and the trailer's tone does not fit in \
+                 the lead-in"
             );
         }
         record_cut::descriptor::paint_band_bytes_as_toned(
@@ -2148,7 +2035,7 @@ fn paint_descriptor_spiral(
             height,
             indices,
             &descriptor_bytes[head..],
-            clock,
+            tone,
         )?;
     }
 
@@ -2288,9 +2175,7 @@ fn render_track_scanline_onto_transparent_spiral(
     descriptor_input: &RecordDescriptorInput,
     guide_outlines: bool,
     dummy_spiral_regions: &[DummySpiralPixelRegion],
-    tone_clock: Option<(&[u8], &record_groove::ToneClock)>,
     tone_field: Option<(&[u8], &record_groove::ToneField)>,
-    tone_preview: bool,
     trailer_tone: Option<[u8; 3]>,
 ) -> Result<TransparentRender> {
     let spiral_mask = build_spiral_mask(
@@ -2327,8 +2212,7 @@ fn render_track_scanline_onto_transparent_spiral(
     // The silent groove is the groove the head kept cutting, so it takes the tone
     // the groove above it was cut in: the wheel pocket by pocket, or the
     // span's own base where the record carries no wheel.
-    let groove_clock = tone_clock.map(|(_, clock)| clock);
-    let single_tone = if groove_clock.is_some() || tone_field.is_some() {
+    let single_tone = if tone_field.is_some() {
         None
     } else {
         descriptor_input.tone_spans.first().map(|span| span.base)
@@ -2343,15 +2227,7 @@ fn render_track_scanline_onto_transparent_spiral(
             data[at + 3] = 255;
         }
     } else {
-        paint_toned_groove(
-            &mut data,
-            width,
-            height,
-            &silent_groove_indices,
-            groove_clock,
-            single_tone,
-            53,
-        );
+        paint_toned_groove(&mut data, &silent_groove_indices, single_tone, 53);
     }
 
     // What the cut left standing between the programme and the descriptor's
@@ -2376,7 +2252,6 @@ fn render_track_scanline_onto_transparent_spiral(
     let silent_groove_encoding = record_descriptor::SILENT_GROOVE_ENCODING_TONED;
     let silent_groove_bits_per_pixel = tone_field
         .map(|(_, field)| field.bits_per_pixel)
-        .or_else(|| tone_clock.map(|(_, clock)| clock.bits_per_pixel))
         .or_else(|| {
             descriptor_input
                 .tone_spans
@@ -2423,9 +2298,9 @@ fn render_track_scanline_onto_transparent_spiral(
     let mut dummy_region_index = 0usize;
     let mut dummy_region_pixels_written = 0usize;
     let mut pixels_added = 0usize;
-    // Where each track pixel landed, in track order. A clock tones a pixel
-    // by where it sits on the disc, which is only known once it is placed.
-    let needs_placements = tone_clock.is_some() || tone_field.is_some();
+    // Where each track pixel landed, in track order. A tone field evaluates
+    // each pixel's continuous background colour at its placed raster (x, y).
+    let needs_placements = tone_field.is_some();
     let mut placements = Vec::with_capacity(if needs_placements {
         track_data.len() / 4
     } else {
@@ -2477,62 +2352,6 @@ fn render_track_scanline_onto_transparent_spiral(
         programme_end = Some(position);
     }
 
-    if let Some((codes, clock)) = tone_clock {
-        let center_x = width as f64 / 2.0;
-        let center_y = height as f64 / 2.0;
-        let angles: Vec<f64> = placements
-            .iter()
-            .map(|&index| {
-                record_groove::pixel_angle(
-                    (index % width) as f64,
-                    (index / width) as f64,
-                    center_x,
-                    center_y,
-                )
-            })
-            .collect();
-        // The same two numbers, read the other way: which ring of the wheel
-        // this pixel of the spiral is passing through.
-        let radii: Vec<f64> = placements
-            .iter()
-            .map(|&index| {
-                record_groove::pixel_radius(
-                    (index % width) as f64,
-                    (index / width) as f64,
-                    center_x,
-                    center_y,
-                )
-            })
-            .collect();
-        if tone_preview {
-            // The fast tone path: each pixel in its pocket's flat base
-            // colour — track or gap — with no palette built and no bit
-            // packed. The placement, the pocket assignment and the gap
-            // pattern are the press's own; only the grain is missing, which
-            // is what a preview is for. Carries no payload, so the facade
-            // never asks it to prove it reads.
-            for (groove_index, ((&pixel_index, &angle), &away)) in
-                placements.iter().zip(&angles).zip(&radii).enumerate()
-            {
-                let cell = clock.cell_index(groove_index, angle, away);
-                let pocket = &clock.slots[cell];
-                let tone = if clock.is_gap(groove_index) {
-                    pocket.gap_base
-                } else {
-                    pocket.base
-                };
-                let at = pixel_index * 4;
-                data[at..at + 3].copy_from_slice(&tone);
-                data[at + 3] = 255;
-            }
-        } else {
-            let toned = record_groove::encode_toned_clock(codes, clock, &angles, &radii)?;
-            for (&index, pixel) in placements.iter().zip(toned.chunks_exact(4)) {
-                data[index * 4..index * 4 + 4].copy_from_slice(pixel);
-            }
-        }
-    }
-
     if let Some((codes, field)) = tone_field {
         let coords: Vec<(usize, usize)> = placements
             .iter()
@@ -2571,19 +2390,10 @@ fn render_track_scanline_onto_transparent_spiral(
     // reader. It is the colour of the caller when the caller gives one, and the
     // single tone of the record otherwise.
     descriptor_input.run_out_tone = trailer_tone;
-    paint_toned_groove(
-        &mut data,
-        width,
-        height,
-        &trailer_indices,
-        groove_clock,
-        trailer_tone,
-        31,
-    );
-    let trailer_clock = match (trailer_tone, groove_clock) {
-        (Some(tone), _) => Some(record_descriptor::trailer_clock(tone)?),
-        (None, Some(clock)) => Some(record_descriptor::band_clock(clock)),
-        (None, None) => None,
+    paint_toned_groove(&mut data, &trailer_indices, trailer_tone, 31);
+    let trailer_clock = match trailer_tone {
+        Some(tone) => Some(record_descriptor::trailer_clock(tone)?),
+        None => None,
     };
 
     let descriptor = paint_descriptor_spiral(
@@ -2595,16 +2405,9 @@ fn render_track_scanline_onto_transparent_spiral(
         &descriptor_input,
         trailer_clock
             .as_ref()
-            .map(|clock| (trailer_indices.as_slice(), clock)),
+            .map(|tone| (trailer_indices.as_slice(), tone)),
     )?;
 
-    // The groove is one cut, so each region begins on the pixel after the
-    // last pixel of the region before it. Where the walks of two regions do
-    // not meet, the groove between them is cut in the tone of the region it
-    // leaves or enters. Only transparent pixels are cut, so no region loses a
-    // pixel, and no reader reads one of these as its own: the lead-in bridge
-    // lies outside every band, and the programme bridge lies after the
-    // stream's last byte.
     bridge_lead_in_to_programme(
         &mut data,
         width,
@@ -2627,15 +2430,18 @@ fn render_track_scanline_onto_transparent_spiral(
             target,
             cut_inner_radius,
         );
-        paint_toned_groove(
-            &mut data,
-            width,
-            height,
-            &bridge,
-            groove_clock,
-            single_tone,
-            53,
-        );
+        if let Some((_, field)) = tone_field {
+            for &pixel_index in &bridge {
+                let bg = field.sample_bg(pixel_index % width, pixel_index / width, width, height);
+                let at = pixel_index * 4;
+                data[at] = bg[0] as u8;
+                data[at + 1] = bg[1] as u8;
+                data[at + 2] = bg[2] as u8;
+                data[at + 3] = 255;
+            }
+        } else {
+            paint_toned_groove(&mut data, &bridge, single_tone, 53);
+        }
     }
 
     let pixels_remaining =
@@ -3017,10 +2823,7 @@ fn render_payload_codes_to_transparent_spiral(
     let normalized_profile = normalize_record_profile_name(record_profile)?;
     // Only when a toning was asked for: without slots or a tone colour
     // there is nothing to tune and the caption should move straight on.
-    if render_options
-        .groove_tone_slots
-        .as_deref()
-        .is_some_and(|slots| !slots.is_empty())
+    if render_options.groove_tone_field.is_some()
         || render_options
             .groove_tone_color
             .as_deref()
@@ -3029,19 +2832,14 @@ fn render_payload_codes_to_transparent_spiral(
         progress("toning…");
     }
     let groove_field = groove_field_track(codes, render_options, &normalized_profile)?;
-    let groove_clock = if groove_field.is_some() {
-        None
-    } else {
-        groove_clock_track(codes, render_options, &normalized_profile)?
-    };
-    let groove_tone = if groove_field.is_some() || groove_clock.is_some() {
+    let groove_tone = if groove_field.is_some() {
         None
     } else {
         groove_toned_track(codes, render_options)?
     };
-    let (track, source_dimensions, rgb_tone, tone_spans, tone_clock, tone_field, payload_encoding) =
-        match (groove_field, groove_clock, groove_tone) {
-            (Some((track, rgb_tone, field_descriptor, field)), _, _) => {
+    let (track, source_dimensions, rgb_tone, tone_spans, tone_field, payload_encoding) =
+        match (groove_field, groove_tone) {
+            (Some((track, rgb_tone, field_descriptor, field)), _) => {
                 let side = square_side_for_pixel_count(track.pixel_count);
                 let dimensions = (side, side, track.pixel_count);
                 (
@@ -3049,25 +2847,11 @@ fn render_payload_codes_to_transparent_spiral(
                     dimensions,
                     Some(rgb_tone),
                     Vec::new(),
-                    None,
                     Some((field_descriptor, field)),
                     PAYLOAD_ENCODING_TONED_V3.to_string(),
                 )
             }
-            (None, Some((track, rgb_tone, clock_descriptor, clock)), _) => {
-                let side = square_side_for_pixel_count(track.pixel_count);
-                let dimensions = (side, side, track.pixel_count);
-                (
-                    track,
-                    dimensions,
-                    Some(rgb_tone),
-                    Vec::new(),
-                    Some((clock_descriptor, clock)),
-                    None,
-                    PAYLOAD_ENCODING_TONED_V2.to_string(),
-                )
-            }
-            (None, None, Some((track, rgb_tone, tone_spans))) => {
+            (None, Some((track, rgb_tone, tone_spans))) => {
                 let side = square_side_for_pixel_count(track.pixel_count);
                 let dimensions = (side, side, track.pixel_count);
                 (
@@ -3076,11 +2860,10 @@ fn render_payload_codes_to_transparent_spiral(
                     Some(rgb_tone),
                     tone_spans,
                     None,
-                    None,
                     PAYLOAD_ENCODING_TONED_V1.to_string(),
                 )
             }
-            (None, None, None) => {
+            (None, None) => {
                 let source = payload_codes_to_rgb_color_block(codes, code_format)?;
                 let source_track = payload_track_from_rgb_block(&source);
                 let track = filter_track_pixels(&source_track.track_data, true, false);
@@ -3091,15 +2874,10 @@ fn render_payload_codes_to_transparent_spiral(
                     None,
                     Vec::new(),
                     None,
-                    None,
                     normalize_payload_code_format(code_format)?.to_string(),
                 )
             }
         };
-    let (tone_clock_descriptor, tone_clock) = match tone_clock {
-        Some((descriptor, clock)) => (Some(descriptor), Some(clock)),
-        None => (None, None),
-    };
     let (tone_field_descriptor, tone_field) = match tone_field {
         Some((descriptor, field)) => (Some(descriptor), Some(field)),
         None => (None, None),
@@ -3247,7 +3025,6 @@ fn render_payload_codes_to_transparent_spiral(
         signed_release_reference: signed_release_reference_from_render_options(render_options)?,
         bsc_pointer: None,
         tone_spans,
-        tone_clock: tone_clock_descriptor,
         tone_field: tone_field_descriptor,
         cache_encryption,
         chain_anchor: None,
@@ -3285,9 +3062,7 @@ fn render_payload_codes_to_transparent_spiral(
         &descriptor_input,
         render_options.guide_outlines,
         &dummy_spiral_regions,
-        tone_clock.as_ref().map(|clock| (codes, clock)),
         tone_field.as_ref().map(|field| (codes, field)),
-        render_options.groove_tone_preview.unwrap_or(false),
         run_out_tone(render_options),
     )?;
 
@@ -3322,7 +3097,6 @@ fn render_payload_codes_to_transparent_spiral(
 }
 
 pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
-pub const PAYLOAD_ENCODING_TONED_V2: &str = "toned-v2";
 pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
 
 /// Selects the cleanest adaptive `bits_per_pixel` in `16..=20` (with fallback
@@ -3583,263 +3357,6 @@ fn encode_toned_spans_with_shared_config(
     Ok(TonedRender { rgba, spans })
 }
 
-/// Builds the clock-toned groove when `grooveToneSlots` is set.
-///
-/// The track returned is a placeholder of the right length — opaque black,
-/// one pixel per `bits_per_pixel` bits of payload — because a clock tones a
-/// pixel by where it lands on the disc, and that is only known once the
-/// spiral has been fitted and traced. The paint step does the toning in
-/// place (see `render_track_scanline_onto_transparent_spiral`). Alongside
-/// it: the descriptor the record carries and the wheel the painter uses,
-/// which are the same thing in two crates' types.
-///
-/// Each slot's tone is auto-tuned exactly as a single groove tone is, and
-/// its gap tone lightened the same way; bits per pixel comes from the size
-/// budget alone, so every slot agrees and the groove is as long as a
-/// single-tone cut.
-fn groove_clock_track(
-    codes: &[u8],
-    render_options: &RenderOptions,
-    record_profile: &str,
-) -> Result<
-    Option<(
-        TrackPixels,
-        serde_json::Value,
-        record_descriptor::ToneClockDescriptor,
-        record_groove::ToneClock,
-    )>,
-> {
-    let Some(slot_hexes) = render_options
-        .groove_tone_slots
-        .as_deref()
-        .filter(|slots| !slots.is_empty())
-    else {
-        return Ok(None);
-    };
-    if codes.is_empty() {
-        bail!("cannot tone an empty payload");
-    }
-    // One ring holding every slot unless the caller has asked for more:
-    // that is the wheel of wedges every clock was, and it stays a version 1
-    // map so a record that does not need rings is the record it was.
-    let rings: Vec<u32> = match render_options.groove_tone_rings.as_deref() {
-        Some(rings) if !rings.is_empty() => rings.to_vec(),
-        _ => vec![slot_hexes.len() as u32],
-    };
-    if rings.len() > record_groove::TONE_CLOCK_MAX_RINGS {
-        bail!(
-            "grooveToneRings has {} rings, more than {}",
-            rings.len(),
-            record_groove::TONE_CLOCK_MAX_RINGS
-        );
-    }
-    for (index, &slots) in rings.iter().enumerate() {
-        if !(record_groove::TONE_CLOCK_MIN_SLOTS..=record_groove::TONE_CLOCK_MAX_SLOTS)
-            .contains(&(slots as usize))
-        {
-            bail!(
-                "grooveToneRings[{index}] needs between {} and {} slots, got {slots}",
-                record_groove::TONE_CLOCK_MIN_SLOTS,
-                record_groove::TONE_CLOCK_MAX_SLOTS,
-            );
-        }
-    }
-    let cells: usize = rings.iter().map(|&slots| slots as usize).sum();
-    if cells != slot_hexes.len() {
-        bail!(
-            "grooveToneRings asks for {cells} pockets but grooveToneSlots carries {} colours",
-            slot_hexes.len()
-        );
-    }
-    if cells > record_groove::TONE_CLOCK_MAX_CELLS {
-        bail!(
-            "a wheel of {cells} pockets is more than {}",
-            record_groove::TONE_CLOCK_MAX_CELLS
-        );
-    }
-
-    // The band the rings divide is every band the groove runs through. A
-    // ring is a band of the record and it can only tone the part of it the
-    // spiral reaches, so the wheel is laid across the disc from the label
-    // out to the outermost groove, and not across the whole disc — where
-    // the innermost ring would be under the label, toning nothing.
-    //
-    // The band reaches the label and not the programme's inner radius,
-    // because the silent groove the run-out rings and the locked groove are cut
-    // between the two. A band that started at the programme left those
-    // bands outside it, and [`ToneClock::ring_index`] clamps a radius
-    // outside the band to the nearest ring — so every trailer pixel took
-    // the innermost ring however many rings the wheel had.
-    let geometry = record_core::describe_record_profile(record_profile)?;
-    let span_of = |radius: i32| -> u16 {
-        let whole = f64::from(geometry.outer_radius).max(1.0);
-        ((f64::from(radius) / whole).clamp(0.0, 1.0)
-            * f64::from(record_groove::TONE_CLOCK_SPAN_UNITS))
-        .round() as u16
-    };
-    let span = (
-        span_of(geometry.label_radius),
-        span_of(geometry.payload_outer_radius),
-    );
-
-    let units_per_degree = f64::from(record_groove::TONE_CLOCK_ROTATION_UNITS_PER_TURN) / 360.0;
-    let rotation_centidegrees: Vec<u16> = render_options
-        .groove_tone_rotation_degrees
-        .clone()
-        .unwrap_or(RotationDegrees::Whole(0.0))
-        .per_ring(rings.len())
-        .into_iter()
-        .map(|degrees| {
-            if !degrees.is_finite() {
-                bail!("grooveToneRotationDegrees must be finite");
-            }
-            Ok(
-                ((degrees.rem_euclid(360.0) * units_per_degree).round() as u32
-                    % record_groove::TONE_CLOCK_ROTATION_UNITS_PER_TURN) as u16,
-            )
-        })
-        .collect::<Result<_>>()?;
-    let blend = render_options.groove_tone_blend.unwrap_or(true);
-    let preview = render_options.groove_tone_preview.unwrap_or(false);
-    let predominant_gap_tone_lightness =
-        normalize_gap_tone_lightness(render_options.gap_tone_lightness)?;
-
-    // A preview's tolerances, never tuned and never used to build a
-    // palette — the pixels are flat base colours either way. They ride the
-    // descriptor so it stays structurally valid; the bits per pixel and the
-    // ordering below are the nominal ones, which are also the tuned ones:
-    // the budget fixes the count and the search always lands on chroma
-    // proximity, so a preview's spiral is the press's spiral to the pixel.
-    const PREVIEW_LUMA_TOLERANCE: u8 = 32;
-    let preview_config = || -> (u32, CarrierToneOrdering, u8) {
-        (
-            ((24.0 / GROOVE_TONE_MAX_SIZE_FACTOR).ceil() as u32).clamp(1, 24),
-            CarrierToneOrdering::ChromaProximity,
-            PREVIEW_LUMA_TOLERANCE,
-        )
-    };
-
-    let mut slots = Vec::with_capacity(slot_hexes.len());
-    let mut shared: Option<(u32, CarrierToneOrdering)> = None;
-    for (index, hex) in slot_hexes.iter().enumerate() {
-        let hex = hex.trim();
-        if hex.is_empty() {
-            bail!("grooveToneSlots[{index}] is empty");
-        }
-        let base = TonedConfig::from_hex(hex, 0, 1).base;
-        if preview {
-            let effective_gap_tone_lightness =
-                adaptive_gap_tone_lightness(oklch_lightness(base), predominant_gap_tone_lightness)?;
-            let gap_base = lighten_base_oklch(base, effective_gap_tone_lightness)?;
-            let (bits_per_pixel, ordering, luma_tolerance) = preview_config();
-            match shared {
-                None => shared = Some((bits_per_pixel, ordering)),
-                Some(held) => {
-                    debug_assert!(held == (bits_per_pixel, ordering));
-                }
-            }
-            slots.push(record_groove::ClockSlot {
-                base,
-                luma_tolerance,
-                gap_base,
-                gap_luma_tolerance: luma_tolerance,
-            });
-            continue;
-        }
-        let config = TonedConfig::balanced(base, GROOVE_TONE_MAX_SIZE_FACTOR)
-            .with_context(|| format!("grooveToneSlots[{index}] {hex} cannot be toned"))?;
-        match shared {
-            None => shared = Some((config.bits_per_pixel, config.ordering)),
-            Some((bits_per_pixel, ordering)) => {
-                if (bits_per_pixel, ordering) != (config.bits_per_pixel, config.ordering) {
-                    bail!(
-                        "grooveToneSlots[{index}] {hex} tuned to {} bits per pixel where slot 0                          tuned to {bits_per_pixel}; a clock's slots must agree",
-                        config.bits_per_pixel
-                    );
-                }
-            }
-        }
-        let effective_gap_tone_lightness =
-            adaptive_gap_tone_lightness(oklch_lightness(base), predominant_gap_tone_lightness)?;
-        let gap_base = lighten_base_oklch(base, effective_gap_tone_lightness)?;
-        // Tuned on its own rather than borrowing the track tone's window: a
-        // lightened tone sits nearer the gamut ceiling, where the same luma
-        // window holds fewer colours than 2^20, and the clock carries a gap
-        // tolerance per pocket for exactly this.
-        let gap_config = TonedConfig::balanced(gap_base, GROOVE_TONE_MAX_SIZE_FACTOR)
-            .with_context(|| format!("grooveToneSlots[{index}] {hex} gap tone cannot be toned"))?;
-        if (gap_config.bits_per_pixel, gap_config.ordering)
-            != (config.bits_per_pixel, config.ordering)
-        {
-            bail!(
-                "grooveToneSlots[{index}] {hex} gap tone tuned to {} bits per pixel where its \
-                 track tone tuned to {}; a clock's tones must agree",
-                gap_config.bits_per_pixel,
-                config.bits_per_pixel
-            );
-        }
-        slots.push(record_groove::ClockSlot {
-            base,
-            luma_tolerance: config.luma_tolerance,
-            gap_base,
-            gap_luma_tolerance: gap_config.luma_tolerance,
-        });
-    }
-    let (bits_per_pixel, ordering) = shared.expect("at least two slots");
-
-    let clock = record_groove::ToneClock {
-        rotation_centidegrees: rotation_centidegrees.clone(),
-        blend,
-        bits_per_pixel,
-        ordering,
-        rings: rings.clone(),
-        span,
-        slots,
-        gap_switch_offsets: track_gap_tone_switch_offsets(codes).unwrap_or_default(),
-    };
-    clock.validate()?;
-
-    let descriptor = record_descriptor::ToneClockDescriptor {
-        rotation_centidegrees,
-        blend,
-        rings,
-        span,
-        bits_per_pixel: u8::try_from(bits_per_pixel).context("tone bits per pixel exceeds u8")?,
-        ordering: match ordering {
-            CarrierToneOrdering::BaseProximity => ToneOrdering::BaseProximity,
-            CarrierToneOrdering::ChromaProximity => ToneOrdering::ChromaProximity,
-        },
-        slots: clock
-            .slots
-            .iter()
-            .map(|slot| record_descriptor::ToneClockSlotDescriptor {
-                base: slot.base,
-                luma_tolerance: slot.luma_tolerance,
-                gap_base: slot.gap_base,
-                gap_luma_tolerance: slot.gap_luma_tolerance,
-            })
-            .collect(),
-        gap_switch_offsets: clock.gap_switch_offsets.clone(),
-    };
-    record_descriptor::validate_tone_clock(&descriptor, Some(codes.len()))?;
-    let clock_json = serde_json::to_value(&descriptor)?;
-
-    let pixel_count = clock.pixel_count(codes.len());
-    let mut track_data = vec![0u8; pixel_count * 4];
-    for pixel in track_data.chunks_exact_mut(4) {
-        pixel[3] = 255;
-    }
-
-    Ok(Some((
-        TrackPixels {
-            track_data,
-            pixel_count,
-        },
-        clock_json,
-        descriptor,
-        clock,
-    )))
-}
 
 /// Builds the toned groove track when `grooveToneColor` is set: raw RGB
 /// BRS1 prefix followed by toned spans, plus the resolved span tuples
@@ -4538,27 +4055,22 @@ mod tests {
         (output.png_bytes, stream)
     }
 
-    /// A wheel of sixteen pockets, which is the hard case: a toned cut gives
-    /// every pocket its own palette of a million iso-luma colours and packs
-    /// the payload across them at twenty bits a pixel, so a format that
-    /// moves one channel of one pixel by one step loses the record.
-    fn wheel_options() -> String {
-        let slots: Vec<String> = (0..16)
-            .map(|k| {
-                let t = k as f64 / 16.0 * std::f64::consts::TAU;
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    (150.0 + 90.0 * t.cos()) as u8,
-                    (150.0 + 90.0 * (t + 2.094).cos()) as u8,
-                    (150.0 + 90.0 * (t + 4.189).cos()) as u8
-                )
-            })
-            .collect();
+    /// A 32x32 continuous toned-v3 field, verifying every export format
+    /// preserves toned groove pixels bit-for-bit.
+    fn tone_field_options() -> String {
+        let mut rgb = Vec::with_capacity(32 * 32 * 3);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                rgb.push(x.saturating_mul(8));
+                rgb.push(y.saturating_mul(8));
+                rgb.push(160);
+            }
+        }
         serde_json::json!({
-            "grooveToneSlots": slots,
-            "grooveToneRings": [8, 8],
-            "grooveToneRotationDegrees": [5.625, 33.0],
-            "grooveToneBlend": true,
+            "grooveToneField": {
+                "gridSize": 32,
+                "rgb": rgb,
+            }
         })
         .to_string()
     }
@@ -4571,7 +4083,7 @@ mod tests {
     /// `--features all-formats` exercises the other formats.
     #[test]
     fn every_export_format_returns_the_record_exactly() {
-        for (what, options) in [("rgb", None), ("toned", Some(wheel_options()))] {
+        for (what, options) in [("rgb", None), ("toned", Some(tone_field_options()))] {
             let (png, stream) = pressed_record(options.as_deref());
             let (width, height, pixels) = read_rgba(&png).unwrap();
             assert_eq!((width, height), (RECORD_WIDTH, RECORD_HEIGHT));
@@ -5211,75 +4723,26 @@ mod tests {
         ];
         let stream = encode_record_stream(&input, &entries).unwrap();
 
-        // A hue wheel, one pocket every 22.5°.
-        let slots: Vec<String> = (0..16)
-            .map(|k| {
-                let t = k as f64 / 16.0 * std::f64::consts::TAU;
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    (150.0 + 90.0 * t.cos()) as u8,
-                    (150.0 + 90.0 * (t + 2.094).cos()) as u8,
-                    (150.0 + 90.0 * (t + 4.189).cos()) as u8
-                )
-            })
-            .collect();
-        let options = serde_json::json!({
-            "grooveToneSlots": slots,
-            "grooveToneRotationDegrees": 5.625,
-            "grooveToneBlend": true,
-        })
-        .to_string();
+        let options = tone_field_options();
         let output =
             render_payload_codes_to_png(&stream, "rgb", "single45", 208.5, Some(&options)).unwrap();
-
-        let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/fixtures");
-        fs::create_dir_all(&out_dir).unwrap();
-        fs::write(out_dir.join("clock-toned-single45.png"), &output.png_bytes).unwrap();
 
         assert_eq!(
             output.descriptor.payload_encoding,
-            PAYLOAD_ENCODING_TONED_V2
+            PAYLOAD_ENCODING_TONED_V3
         );
         assert!(output.descriptor.tone_spans.is_empty());
-        let clock = output
+        let field = output
             .descriptor
-            .tone_clock
+            .tone_field
             .as_ref()
-            .expect("clock in descriptor");
-        assert_eq!(clock.slots.len(), 16);
-        // One rotation per ring since the clock grew a wheel: the option is
-        // still a single angle, so every ring must have taken it.
-        assert!(
-            !clock.rotation_centidegrees.is_empty(),
-            "a clock with no rotation at all"
-        );
-        assert!(
-            clock.rotation_centidegrees.iter().all(|&turn| turn == 563),
-            "5.625° in hundredths, rounded, on every ring: {:?}",
-            clock.rotation_centidegrees
-        );
-        assert!(clock.blend);
+            .expect("tone field in descriptor");
+        assert_eq!(field.grid_size, 32);
         assert_eq!(
-            clock.gap_switch_offsets.len(),
+            field.gap_switch_offsets.len(),
             2,
             "into the gap and out again"
         );
-        for slot in &clock.slots {
-            assert_ne!(slot.gap_base, slot.base);
-        }
-
-        // At the same budget, a clock cut is one or two pixels shorter than a
-        // single-tone cut. Each span of a single-tone cut pads its own tail,
-        // and the one stream of a clock pads once.
-        let single = serde_json::json!({ "grooveToneColor": slots[0] }).to_string();
-        let single_output =
-            render_payload_codes_to_png(&stream, "rgb", "single45", 208.5, Some(&single)).unwrap();
-        assert!(
-            output.payload.filtered_pixel_count <= single_output.payload.filtered_pixel_count,
-            "clock {} px, single tone {} px",
-            output.payload.filtered_pixel_count,
-            single_output.payload.filtered_pixel_count
-        );
 
         let decoded = record_decode::decode_record_png_to_chunk_stream_for_profile_with_length(
             &output.png_bytes,
@@ -5289,185 +4752,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             decoded.bytes, stream,
-            "clock-toned groove did not round-trip"
-        );
-    }
-
-    /// The house wheel, cut and read back: eight pockets across the inside
-    /// of the groove band and sixteen around the outside, blended both
-    /// ways, at no cost in groove length.
-    #[test]
-    fn a_ringed_clock_tones_the_groove_and_round_trips() {
-        let input = RecordStreamInput {
-            payload_descriptors: vec![PayloadDescriptorInput::from_container("TEST")],
-            tracks: vec![TrackInput {
-                title: "Side A".to_string(),
-                first_revolution_index: Some(0),
-                revolution_count: Some(1),
-            }],
-            track_gaps: Vec::new(),
-        };
-        let entries = vec![PayloadEntryInput {
-            payload_descriptor_index: 0,
-            bytes: codec_bytes(64, 11_000),
-        }];
-        let stream = encode_record_stream(&input, &entries).unwrap();
-
-        // Twenty-four pockets: the inner ring's eight, then the outer
-        // ring's sixteen, each its own hue so no two pockets could be
-        // mistaken for one another.
-        let cells: Vec<String> = (0..24)
-            .map(|k| {
-                let t = k as f64 / 24.0 * std::f64::consts::TAU;
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    (150.0 + 90.0 * t.cos()) as u8,
-                    (150.0 + 90.0 * (t + 2.094).cos()) as u8,
-                    (150.0 + 90.0 * (t + 4.189).cos()) as u8
-                )
-            })
-            .collect();
-        let options = serde_json::json!({
-            "grooveToneSlots": cells,
-            "grooveToneRings": [8, 16],
-            "grooveToneRotationDegrees": 11.25,
-            "grooveToneBlend": true,
-        })
-        .to_string();
-        let output =
-            render_payload_codes_to_png(&stream, "rgb", "single45", 208.5, Some(&options)).unwrap();
-
-        let clock = output
-            .descriptor
-            .tone_clock
-            .as_ref()
-            .expect("clock in descriptor");
-        assert_eq!(clock.rings, vec![8, 16]);
-        assert_eq!(clock.slots.len(), 24);
-        assert!(clock.has_rings(), "a ringed wheel is written as one");
-        // The band the rings divide reaches the label, not the spindle: an
-        // inner ring under the label would tone nothing, and one that
-        // stopped at the programme would leave the trailer outside the band.
-        let geometry = record_core::describe_record_profile("single45").unwrap();
-        assert!(
-            f64::from(clock.span.0) / f64::from(record_groove::TONE_CLOCK_SPAN_UNITS)
-                >= f64::from(geometry.label_radius) / f64::from(geometry.outer_radius) - 0.001,
-            "the band starts at the label, not the spindle"
-        );
-        assert!(
-            f64::from(clock.span.1) / f64::from(record_groove::TONE_CLOCK_SPAN_UNITS)
-                <= f64::from(geometry.outer_radius),
-            "the band ends inside the record"
-        );
-
-        // Rings cost no groove: the same payload on a wheel of wedges is
-        // the same length.
-        let wedges = serde_json::json!({
-            "grooveToneSlots": cells[..16],
-            "grooveToneRotationDegrees": 11.25,
-            "grooveToneBlend": true,
-        })
-        .to_string();
-        let flat =
-            render_payload_codes_to_png(&stream, "rgb", "single45", 208.5, Some(&wedges)).unwrap();
-        assert_eq!(
-            output.payload.filtered_pixel_count, flat.payload.filtered_pixel_count,
-            "rings changed the length of the cut"
-        );
-
-        let decoded = record_decode::decode_record_png_to_chunk_stream_for_profile_with_length(
-            &output.png_bytes,
-            "single45",
-            Some(stream.len()),
-        )
-        .unwrap();
-        assert_eq!(
-            decoded.bytes, stream,
-            "ringed clock groove did not round-trip"
-        );
-    }
-
-    /// The two rings turn independently, and the record carries both.
-    ///
-    /// Every other clock test here sets one angle for the whole wheel, and the
-    /// renderer pads that angle onto every ring. Those tests therefore leave
-    /// the pair that a re-press draws, an independent inner turn and outer
-    /// turn, uncut. This test cuts such a pair and reads the ring angles back
-    /// off the record.
-    ///
-    /// The angles are whole degrees, and each angle sits inside one pocket
-    /// width of its own ring: 45° for the eight-pocket inner ring, and 22.5°
-    /// for the sixteen-pocket outer ring. Above those widths a ring boundary
-    /// land back on themselves and the pockets re-read the same art through
-    /// them, so the record is one that has already been pressed.
-    #[test]
-    fn the_rings_turn_independently_and_the_record_carries_both() {
-        let input = RecordStreamInput {
-            payload_descriptors: vec![PayloadDescriptorInput::from_container("ECDC")],
-            tracks: vec![TrackInput {
-                title: "Side A".to_string(),
-                first_revolution_index: Some(0),
-                revolution_count: Some(1),
-            }],
-            track_gaps: Vec::new(),
-        };
-        let entries = vec![PayloadEntryInput {
-            payload_descriptor_index: 0,
-            bytes: codec_bytes(64, 11_000),
-        }];
-        let stream = encode_record_stream(&input, &entries).unwrap();
-
-        let cells: Vec<String> = (0..24)
-            .map(|k| {
-                let t = k as f64 / 24.0 * std::f64::consts::TAU;
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    (150.0 + 90.0 * t.cos()) as u8,
-                    (150.0 + 90.0 * (t + 2.094).cos()) as u8,
-                    (150.0 + 90.0 * (t + 4.189).cos()) as u8
-                )
-            })
-            .collect();
-        let cut = |turns: [f64; 2]| {
-            let options = serde_json::json!({
-                "grooveToneSlots": cells,
-                "grooveToneRings": [8, 16],
-                "grooveToneRotationDegrees": turns,
-                "grooveToneBlend": true,
-            })
-            .to_string();
-            render_payload_codes_to_png(&stream, "rgb", "single45", 208.5, Some(&options)).unwrap()
-        };
-
-        let output = cut([37.0, 11.0]);
-        let clock = output
-            .descriptor
-            .tone_clock
-            .as_ref()
-            .expect("clock in descriptor");
-        assert_eq!(
-            clock.rotation_centidegrees,
-            vec![3_700, 1_100],
-            "each ring keeps the turn it was given, rather than the last one padded across"
-        );
-
-        let decoded = record_decode::decode_record_png_to_chunk_stream_for_profile_with_length(
-            &output.png_bytes,
-            "single45",
-            Some(stream.len()),
-        )
-        .unwrap();
-        assert_eq!(
-            decoded.bytes, stream,
-            "a wheel with its rings turned apart did not come back"
-        );
-
-        // The outer turn has to be doing something, or a re-press that only
-        // moved it would mint the edition it already pressed.
-        let same_outer_as_inner = cut([37.0, 37.0]);
-        assert_ne!(
-            output.png_bytes, same_outer_as_inner.png_bytes,
-            "turning only the outer ring changed nothing about the record"
+            "toned-v3 field groove did not round-trip"
         );
     }
 
@@ -5602,20 +4887,20 @@ mod tests {
     /// any of this.
     #[test]
     fn the_silent_groove_and_the_trailer_are_cut_in_colour() {
-        let slots: Vec<String> = (0..24)
-            .map(|slot| {
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    60 + slot * 8,
-                    120 + slot * 4,
-                    200 - slot * 6
-                )
-            })
-            .collect();
+        let mut rgb = Vec::with_capacity(32 * 32 * 3);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                rgb.push(60 + x.saturating_mul(6));
+                rgb.push(110 + y.saturating_mul(3));
+                rgb.push(210u8.saturating_sub(x.saturating_mul(5)));
+            }
+        }
         let options = serde_json::json!({
             "grooveSpanFraction": 0.33,
-            "grooveToneSlots": slots,
-            "grooveToneRings": [8, 16],
+            "grooveToneField": {
+                "gridSize": 32,
+                "rgb": rgb,
+            },
             "runOutToneColor": "#7A4B2A",
         })
         .to_string();
@@ -5768,10 +5053,16 @@ mod tests {
             output.descriptor.spiral_clockwise,
         )
         .unwrap();
-        let clock = record_descriptor::trailer_clock([0x7A, 0x4B, 0x2A]).unwrap();
-        let palette = record_groove::TonedPalette::from_config(clock.config(0, false)).unwrap();
+        let tone = record_descriptor::trailer_clock([0x7A, 0x4B, 0x2A]).unwrap();
+        let palette = record_groove::TonedPalette::from_config(record_groove::TonedConfig {
+            base: tone.base,
+            luma_tolerance: tone.luma_tolerance,
+            bits_per_pixel: tone.bits_per_pixel,
+            ordering: record_groove::ToneOrdering::default(),
+        })
+        .unwrap();
         let matte_luma = record_groove::luma_rec709(&[0x7Au8, 0x4B, 0x2A, 255], 0);
-        let window = f64::from(clock.slots[0].luma_tolerance) + 1.0;
+        let window = f64::from(tone.luma_tolerance) + 1.0;
         for &index in trailer.iter().take(400) {
             let at = index * 4;
             let colour = [rgba[at], rgba[at + 1], rgba[at + 2]];
@@ -5786,142 +5077,38 @@ mod tests {
         }
     }
 
-    /// A trailer toned by the wheel carries the same header the same way. The
-    /// pixel takes the palette of the pocket it sits in and the bit stream
-    /// runs across the pockets, which is the encoding the programme carries.
     #[test]
-    fn a_wheel_toned_trailer_carries_the_header_too() {
-        let slots: Vec<String> = (0..24)
-            .map(|slot| {
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    60 + slot * 8,
-                    120 + slot * 4,
-                    200 - slot * 6
-                )
-            })
-            .collect();
-        let long = "WESTSIDE-".repeat(111);
-        let options = serde_json::json!({
-            "grooveSpanFraction": 0.33,
-            "grooveToneSlots": slots,
-            "grooveToneRings": [8, 16],
-            "headerLabel": long,
-            "headerArtworkCredit": long,
-            "headerCanonicalUrl": long,
-        })
-        .to_string();
-        let output = render_payload_codes_to_png(
-            &codec_bytes(64, 40_000),
-            "rgb",
-            "lp",
-            60.0,
-            Some(&options),
-        )
-        .unwrap();
-
-        assert_eq!(
-            output.descriptor.run_out_tone, None,
-            "no tone was given for the trailer"
-        );
-
-        let (_, read_back) =
-            record_decode::decode_record_descriptor_bytes_from_png(&output.png_bytes, Some("lp"))
-                .unwrap();
-        let descriptor = record_descriptor::decode_record_descriptor_bytes(&read_back).unwrap();
-        assert_eq!(descriptor.label.as_deref(), Some(long.as_str()));
-        assert_eq!(descriptor.artwork_credit.as_deref(), Some(long.as_str()));
-        assert_eq!(descriptor.canonical_url.as_deref(), Some(long.as_str()));
-    }
-
-    /// The wheel the app cuts on: three rings, the innermost of them the
-    /// trailer's. The trailer is below the programme, so a band that stopped
-    /// at the programme clamped every trailer pixel to one ring. This holds
-    /// the band open to the label, and holds the stream readable across it.
-    #[test]
-    fn a_three_ring_trailer_spans_its_rings_and_reverses() {
-        let rings = [11u32, 14, 18];
-        let cells: usize = rings.iter().sum::<u32>() as usize;
-        let slots: Vec<String> = (0..cells)
-            .map(|slot| {
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    40 + slot * 4,
-                    90 + slot * 3,
-                    210 - slot * 4
-                )
-            })
-            .collect();
-        let long = "WESTSIDE-".repeat(111);
-        let options = serde_json::json!({
-            "grooveSpanFraction": 0.33,
-            "grooveToneSlots": slots,
-            "grooveToneRings": rings,
-            "headerLabel": long,
-            "headerArtworkCredit": long,
-            "headerCanonicalUrl": long,
-        })
-        .to_string();
-        let output = render_payload_codes_to_png(
-            &codec_bytes(64, 40_000),
-            "rgb",
-            "lp",
-            60.0,
-            Some(&options),
-        )
-        .unwrap();
-
-        let clock = output
-            .descriptor
-            .tone_clock
-            .as_ref()
-            .expect("a wheeled cut writes its clock");
-        assert_eq!(clock.rings, rings.to_vec());
-
-        // The band holds the trailer. Without this the run-out and the lock
-        // sit under the band's inner edge and every one of their pixels
-        // takes ring zero.
-        let geometry = record_core::describe_record_profile("lp").unwrap();
-        let inner = f64::from(clock.span.0) / f64::from(record_groove::TONE_CLOCK_SPAN_UNITS);
-        let lock = record_core::lead_out_geometry_with_extent(
-            "lp",
-            Some(i32::from(output.payload.cut_inner_radius)),
-            record_core::LeadOutExtent::Fill,
-        )
-        .unwrap();
-        assert!(
-            inner * f64::from(geometry.outer_radius) < lock.entry_radius,
-            "the wheel's band starts at {inner}, which is outside the trailer"
-        );
-
-        // Every ring the trailer crosses is a ring it is toned by, so more
-        // than one of them answers for the band.
-        let trailer = record_core::build_run_out_spiral_indices(
-            RECORD_WIDTH,
-            RECORD_HEIGHT,
-            output.payload.b_value,
-            &record_core::SpiralFamily::Archimedean,
-            "lp",
-            Some(i32::from(output.payload.cut_inner_radius)),
-            output.descriptor.spiral_clockwise,
-        )
-        .unwrap();
-        let band = record_descriptor::band_clock(&record_descriptor::tone_clock_from_map(clock));
-        let centre = RECORD_WIDTH as f64 / 2.0;
-        let mut reached = std::collections::BTreeSet::new();
-        for (sequence, &index) in trailer.iter().enumerate() {
-            let x = (index % RECORD_WIDTH) as f64;
-            let y = (index / RECORD_WIDTH) as f64;
-            let away = record_groove::pixel_radius(x, y, centre, centre);
-            reached.insert(band.ring_index(sequence, away));
+    fn tone_field_trailer_carries_oversized_header() {
+        let mut rgb = Vec::with_capacity(32 * 32 * 3);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                rgb.push(60 + x.saturating_mul(6));
+                rgb.push(110 + y.saturating_mul(3));
+                rgb.push(210u8.saturating_sub(x.saturating_mul(5)));
+            }
         }
-        assert!(
-            reached.len() > 1,
-            "the trailer took one ring of three: {reached:?}"
-        );
+        let long = "WESTSIDE-".repeat(111);
+        let options = serde_json::json!({
+            "grooveSpanFraction": 0.33,
+            "grooveToneField": {
+                "gridSize": 32,
+                "rgb": rgb,
+            },
+            "headerLabel": long,
+            "headerArtworkCredit": long,
+            "headerCanonicalUrl": long,
+        })
+        .to_string();
+        let output = render_payload_codes_to_png(
+            &codec_bytes(64, 40_000),
+            "rgb",
+            "lp",
+            60.0,
+            Some(&options),
+        )
+        .unwrap();
 
-        // And it still reverses: the header outgrew the lead-in, so these
-        // three fields were read back out of the trailer itself.
+        assert!(output.descriptor.run_out_tone.is_some());
         let (_, read_back) =
             record_decode::decode_record_descriptor_bytes_from_png(&output.png_bytes, Some("lp"))
                 .unwrap();

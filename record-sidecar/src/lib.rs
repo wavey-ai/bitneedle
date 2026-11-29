@@ -2456,8 +2456,8 @@ fn sidecar_pixel_in_carrier_regions(
 pub enum GrooveEncoding {
     /// The metadata grey ladder of the lead-in, six bits to a pixel.
     Grey,
-    /// An iso-luma palette around a base tone, at the clock's rate.
-    Toned(record_descriptor::BandToneClock),
+    /// An iso-luma palette around a single trailer tone.
+    Toned(record_descriptor::TrailerTone),
 }
 
 impl GrooveEncoding {
@@ -2502,22 +2502,14 @@ impl SidecarRun {
     }
 }
 
-/// The clock a record's toned bands are read with.
-///
-/// A record that names a tone for its trailer was cut matte there. A record
-/// that names a wheel gives each pixel the tone of the pocket it passes
-/// through. A record that names neither carries no toned band.
+/// The trailer tone a record's toned bands are read with.
 fn band_clock_for_descriptor(
     run_out_tone: Option<[u8; 3]>,
-    tone_clock: Option<&record_descriptor::ToneClockDescriptor>,
-) -> Result<Option<record_descriptor::BandToneClock>> {
-    Ok(match (run_out_tone, tone_clock) {
-        (Some(tone), _) => Some(record_descriptor::trailer_clock(tone)?),
-        (None, Some(map)) => Some(record_descriptor::band_clock(
-            &record_descriptor::tone_clock_from_map(map),
-        )),
-        (None, None) => None,
-    })
+) -> Result<Option<record_descriptor::TrailerTone>> {
+    match run_out_tone {
+        Some(tone) => Ok(Some(record_descriptor::trailer_clock(tone)?)),
+        None => Ok(None),
+    }
 }
 
 /// The carriers a record offers, in fill order, with the bytes the descriptor
@@ -2539,7 +2531,7 @@ pub fn build_sidecar_plan(
 ) -> Result<Vec<SidecarRun>> {
     let record_profile = descriptor.record_profile.as_str();
     let cut_inner_radius = sidecar_cut_inner_radius(descriptor);
-    let clock = band_clock_for_descriptor(descriptor.run_out_tone, descriptor.tone_clock.as_ref())?;
+    let clock = band_clock_for_descriptor(descriptor.run_out_tone)?;
 
     let lead_in_indices =
         record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
@@ -3133,7 +3125,6 @@ fn descriptor_input_with_rewrite_options(
         signed_release_reference,
         bsc_pointer: Some(encode_sidecar_header_pointer(&pointer)?),
         tone_spans: descriptor.tone_spans.clone(),
-        tone_clock: descriptor.tone_clock.clone(),
         tone_field: descriptor.tone_field.clone(),
         cache_encryption: descriptor.cache_encryption.clone(),
         chain_anchor: descriptor.chain_anchor.clone(),
@@ -3198,7 +3189,6 @@ fn descriptor_input_with_cache_encryption_option(
         signed_release_reference: descriptor.signed_release_reference.clone(),
         bsc_pointer: descriptor.bsc_pointer.clone(),
         tone_spans: descriptor.tone_spans.clone(),
-        tone_clock: descriptor.tone_clock.clone(),
         tone_field: descriptor.tone_field.clone(),
         cache_encryption,
         // Carried across as they were: a repaint must not drop what the
@@ -3236,8 +3226,7 @@ fn encoded_descriptor_bytes(
         record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
     let lead_in_capacity =
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
-    let trailer_capacity =
-        match band_clock_for_descriptor(descriptor.run_out_tone, descriptor.tone_clock.as_ref())? {
+    let trailer_capacity = match band_clock_for_descriptor(descriptor.run_out_tone)? {
             Some(clock) => {
                 let indices = record_core::build_run_out_spiral_indices_at(
                     width,
@@ -3277,13 +3266,7 @@ fn paint_descriptor_spiral(
     // rewritten onto a record lands where its reader looks for it.
     let lead_in_indices =
         record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
-    let trailer_clock = match (descriptor.run_out_tone, descriptor.tone_clock.as_ref()) {
-        (Some(tone), _) => Some(record_descriptor::trailer_clock(tone)?),
-        (None, Some(map)) => Some(record_descriptor::band_clock(
-            &record_descriptor::tone_clock_from_map(map),
-        )),
-        (None, None) => None,
-    };
+    let trailer_clock = band_clock_for_descriptor(descriptor.run_out_tone)?;
     let trailer_indices = match trailer_clock.as_ref() {
         Some(clock) => Some((
             record_core::build_run_out_spiral_indices_at(
@@ -4478,7 +4461,6 @@ mod attestation_tests {
             signed_release_reference: None,
             bsc_pointer: None,
             tone_spans: Vec::new(),
-            tone_clock: None,
             tone_field: None,
             cache_encryption: None,
             chain_anchor: Some(vec![9; 8]),

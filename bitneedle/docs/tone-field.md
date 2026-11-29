@@ -2,7 +2,7 @@
 
 A **tone field** (`toned-v3`, payload encoding code `3`, BRD1 segment `42`) replaces the discrete radial/angular pockets and multi-megabyte iso-luma lookup tables of `toned-v2` with a continuous `N × N` (`1..=64`) RGB background map evaluated at every groove pixel by pure integer bilinear interpolation, O(1) equal-span RGB cube coding, and 100% lossless causal blue-noise error feedback.
 
-`toned-v1` and `toned-v2` remain fully supported for decoding existing records.
+`toned-v1` remains supported for single-colour records. `toned-v2` (payload encoding code `2`, BRD1 segment `32`) has been retired from runtime authoring and decoding code and is retained only in git history and [`tone-clock.md`](./tone-clock.md).
 
 ## Why we replaced the 43-pocket tone wheel (`toned-v2`)
 
