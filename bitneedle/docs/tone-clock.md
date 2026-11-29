@@ -1,4 +1,7 @@
-# Tone clock (toned-v2)
+# Tone clock (toned-v2) — Historical / Retired
+
+> [!NOTE]
+> **Historical reference only.** `toned-v2` (payload encoding code `2`, BRD1 segment `32`, polar colour wheel) has been removed from Bitneedle runtime authoring and decoding code and superseded by **`toned-v3`** ([`tone-field.md`](./tone-field.md)). This document is retained alongside git history to record the prior design and wire layout.
 
 A toned-v1 groove is cut in one tone, lightened across the track gaps. A **tone
 clock** divides the disc into equal angular slots, from eighths to sixty-fourths.

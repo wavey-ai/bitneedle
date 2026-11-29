@@ -1187,7 +1187,7 @@ registered by this document appears at most once.
     | 29   | deferred attestation     | version-2 binary envelope           | with 26 through 28    |
     | 30   | spiral geometry          | versioned binary family record      | required for v5       |
     | 31   | additional signatures    | count and length-prefixed envelopes | no                    |
-    | 32   | tone clock map           | versioned binary clockface          | required for toned-v2 |
+    | 32   | tone clock map (retired) | historical toned-v2 clockface       | retired (use 42)      |
     | 33   | silent groove extent     | 13 or 21 octets, see Section 7.15   | no                    |
     | 34   | groove handedness        | 1 octet (0 anticlockwise, 1 cw)     | no                    |
     | 35   | lead-out geometry        | 1 or 4 octets, see Section 7.14     | yes                   |
@@ -1233,20 +1233,21 @@ is traced. A decoder accepts any segment order.
 
 Registered payload-encoding codes are:
 
-    +------+----------+
-    | Code | Encoding |
-    +------+----------+
-    | 0    | rgb      |
-    | 1    | toned-v1 |
-    | 2    | toned-v2 |
-    | 3    | toned-v3 |
-    +------+----------+
+    +------+--------------------+
+    | Code | Encoding           |
+    +------+--------------------+
+    | 0    | rgb                |
+    | 1    | toned-v1           |
+    | 2    | toned-v2 (retired) |
+    | 3    | toned-v3           |
+    +------+--------------------+
 
 A toned-v1 descriptor MUST include exactly one segment 22 carrier map and MUST
-omit segments 32 and 42. A toned-v2 descriptor MUST include exactly one segment
-32 tone clock map and MUST omit segments 22 and 42. A toned-v3 descriptor MUST
-include exactly one segment 42 tone field map and MUST omit segments 22 and 32.
-An rgb descriptor MUST omit segments 22, 32, and 42.
+omit segments 32 and 42. Encoding code 2 (`toned-v2`) and segment 32 are
+retired and superseded by `toned-v3` (code 3, segment 42); canonical encoders
+MUST NOT emit them and decoders are not required to accept them. A toned-v3
+descriptor MUST include exactly one segment 42 tone field map and MUST omit
+segments 22 and 32. An rgb descriptor MUST omit segments 22, 32, and 42.
 
 ### 7.5 Descriptor CRC-32
 
@@ -1722,10 +1723,12 @@ and truncates to the span's declared byte length.
 
 ### 8.3 toned-v2 (Tone Clock)
 
-Encoding code 2 is `toned-v2`. It replaces per-span linear toning with a
-spatial multi-ring colour wheel declared by BRD1 segment 32 (`ToneClockMap`),
-sharing one `bits_per_pixel` across every pocket so the BRS1 byte stream packs
-continuously across the entire groove without per-span tail padding.
+Encoding code 2 (`toned-v2`) is retired and retained here for historical
+reference only; new implementations use `toned-v3` (Section 8.4). Historically,
+`toned-v2` replaced per-span linear toning with a spatial multi-ring colour
+wheel declared by BRD1 segment 32 (`ToneClockMap`), sharing one `bits_per_pixel`
+across every pocket so the BRS1 byte stream packed continuously across the
+groove without per-span tail padding.
 
 #### 8.3.1 Segment 32 Wire Layout
 

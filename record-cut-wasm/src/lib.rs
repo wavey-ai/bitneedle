@@ -315,10 +315,6 @@ struct RenderOptions {
     /// the work; the pixels are the same either way, only the proof is
     /// skipped.
     verify: Option<bool>,
-    /// Preview tones: flat pocket colours, no payload encoded — see
-    /// `grooveTonePreview` in record-render. A preview carries nothing to
-    /// prove, so the decode-and-compare is skipped whatever `verify` says.
-    groove_tone_preview: Option<bool>,
 }
 
 #[wasm_bindgen(js_name = renderPayloadCodesToPng)]
@@ -1287,12 +1283,7 @@ fn render_chunk_input_to_png(
 
     // Note: `record_render::render_chunk_stream_to_png_with_progress` already
     // runs the mandatory round-trip groove decode and byte-for-byte comparison
-    // when `verify` is enabled and `!preview`, so we avoid doing a duplicate
-    // second full palette decode here.
-    let preview = resolved_render_options.groove_tone_preview.unwrap_or(false);
-    if preview {
-        wasm_log("[record-cut-wasm] preview tones: skipping the round-trip proof");
-    }
+    // when `verify` is enabled, so we avoid doing a duplicate second decode.
 
     let payload_json = serde_json::to_string(&rendered.payload)?;
     let header_json = render_header_json(
@@ -2137,7 +2128,7 @@ mod tests {
             142, 224, 150, 228, 184, 207, 69, 0,
         ];
         let descriptor_json = r##"{"container":"ECDC","codec":"ECDC","sampleRate":48000,"channels":2,"blockSamples":64960,"outputOffsetSamples":480,"outputSamples":64000,"codecMetadata":[123,125]}"##;
-        let options_json = r##"{"trackListing":[{"number":1,"durationSeconds":0,"startSeconds":0,"endSeconds":0}],"grooveToneSlots":["#FF0000","#00FF00","#0000FF","#FFFF00"]}"##;
+        let options_json = r##"{"trackListing":[{"number":1,"durationSeconds":0,"startSeconds":0,"endSeconds":0}],"grooveToneField":{"gridSize":1,"rgb":[255,37,130],"raw8BitCells":true}}"##;
         let stages = std::cell::RefCell::new(Vec::new());
         let verified = render_payload_entries_with_descriptor_to_png(
             vec![payload_entry.clone()],
@@ -2770,44 +2761,29 @@ mod lab_check {
         let bytes = payload();
         println!("\n{} KB of payload, single45, exact fit\n", bytes.len() / 1024);
 
-        run("no groove at all", &bytes, serde_json::json!({
+        run("single tone (toned-v1)", &bytes, serde_json::json!({
             "payloadEncoding": "rgb", "grooveToneColor": "#8899AA",
         }));
-        for (label, cells, rings, seed) in [
-            ("clock, 2 pockets", 2usize, vec![2u32], 0.1),
-            ("clock, 8 pockets", 8, vec![8], 0.2),
-            ("clock, 16 flat", 16, vec![16], 0.3),
-            ("clock, 8 + 16", 24, vec![8, 16], 0.4),
-            ("clock, 12 + 16", 28, vec![12, 16], 0.5),
-        ] {
-            run(label, &bytes, serde_json::json!({
-                "payloadEncoding": "rgb",
-                "grooveToneSlots": hues(cells, seed),
-                "grooveToneRings": rings,
-                "grooveToneBlend": true,
-            }));
+        let mut rgb = Vec::with_capacity(32 * 32 * 3);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                rgb.push(x.saturating_mul(8));
+                rgb.push(y.saturating_mul(8));
+                rgb.push(160);
+            }
         }
-
-        // The fit's own share: the same cuts with the pitch handed to them
-        // rather than searched for.
-        run("no groove, pitch given", &bytes, serde_json::json!({
-            "payloadEncoding": "rgb", "grooveToneColor": "#8899AA", "turnSeparationPx": 1.7,
-        }));
-        run("8 + 16, pitch given", &bytes, serde_json::json!({
+        run("32x32 tone field (toned-v3)", &bytes, serde_json::json!({
             "payloadEncoding": "rgb",
-            "grooveToneSlots": hues(24, 0.7),
-            "grooveToneRings": [8, 16],
-            "grooveToneBlend": true,
+            "grooveToneField": { "gridSize": 32, "rgb": rgb },
+        }));
+        run("32x32 tone field, pitch given", &bytes, serde_json::json!({
+            "payloadEncoding": "rgb",
+            "grooveToneField": { "gridSize": 32, "rgb": rgb },
             "turnSeparationPx": 1.7,
         }));
-
-        // A quarter of the payload on the same wheel: what scales with the
-        // spiral rather than with the wheel.
-        run("8 + 16, quarter payload", &bytes[..bytes.len() / 4], serde_json::json!({
+        run("32x32 tone field, quarter payload", &bytes[..bytes.len() / 4], serde_json::json!({
             "payloadEncoding": "rgb",
-            "grooveToneSlots": hues(24, 0.6),
-            "grooveToneRings": [8, 16],
-            "grooveToneBlend": true,
+            "grooveToneField": { "gridSize": 32, "rgb": rgb },
         }));
     }
 }

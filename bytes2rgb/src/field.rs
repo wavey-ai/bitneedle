@@ -373,7 +373,7 @@ fn unpack_words(words: &[u32], bits_per_pixel: u32, byte_length: Option<usize>) 
 /// coordinates `coords[i] = (x, y)` on a `width × height` canvas.
 ///
 /// Supports truncated `coords` (fewer placed pixels than the payload needs) for
-/// overflow diagnostics, matching [`crate::clock::encode_toned_clock`].
+/// overflow diagnostics.
 pub fn encode_toned_field(
     bytes: &[u8],
     field: &ToneField,

@@ -16,13 +16,6 @@ fn live_groove_pixels(
         )?
         .last()
         .map_or(0, |span| span.pixel_offset + span.pixel_count),
-        record_descriptor::PAYLOAD_ENCODING_TONED_V2 => record_descriptor::tone_clock_pixel_count(
-            descriptor
-                .tone_clock
-                .as_ref()
-                .context("toned-v2 record has no tone clock")?,
-            descriptor.stream_byte_length,
-        )?,
         record_descriptor::PAYLOAD_ENCODING_TONED_V3 => record_descriptor::tone_field_pixel_count(
             descriptor
                 .tone_field

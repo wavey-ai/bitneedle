@@ -46,22 +46,19 @@ fn main() -> Result<()> {
     // record. An RGB cut carries three bytes in every pixel and is no
     // gentler, only faster to make.
     let options = toned.then(|| {
-        let wheel: Vec<String> = (0..16)
-            .map(|k| {
-                let t = k as f64 / 16.0 * std::f64::consts::TAU;
-                format!(
-                    "#{:02X}{:02X}{:02X}",
-                    (150.0 + 90.0 * t.cos()) as u8,
-                    (150.0 + 90.0 * (t + 2.094).cos()) as u8,
-                    (150.0 + 90.0 * (t + 4.189).cos()) as u8
-                )
-            })
-            .collect();
+        let mut rgb = Vec::with_capacity(32 * 32 * 3);
+        for y in 0..32u8 {
+            for x in 0..32u8 {
+                rgb.push(x.saturating_mul(8));
+                rgb.push(y.saturating_mul(8));
+                rgb.push(160);
+            }
+        }
         serde_json::json!({
-            "grooveToneSlots": wheel,
-            "grooveToneRings": [8, 8],
-            "grooveToneRotationDegrees": [0.0, 33.0],
-            "grooveToneBlend": true,
+            "grooveToneField": {
+                "gridSize": 32,
+                "rgb": rgb,
+            }
         })
         .to_string()
     });

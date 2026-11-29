@@ -252,13 +252,6 @@ pub enum ToneOrdering {
 pub mod span;
 pub use span::{decode_toned_spans, encode_toned_spans, ToneRequest, ToneSpan, TonedRender};
 
-pub mod clock;
-pub use clock::{
-    decode_toned_clock, encode_toned_clock, pixel_angle, pixel_radius, ClockSlot, ToneClock,
-    TONE_CLOCK_MAX_CELLS, TONE_CLOCK_MAX_RINGS, TONE_CLOCK_MAX_SLOTS, TONE_CLOCK_MIN_SLOTS,
-    TONE_CLOCK_ROTATION_UNITS_PER_TURN, TONE_CLOCK_SPAN_UNITS,
-};
-
 pub mod field;
 pub use field::{
     decode_toned_field, dequantize_5bit, encode_toned_field, quantize_5bit, tone_field_spans,
