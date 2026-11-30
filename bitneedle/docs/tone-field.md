@@ -60,9 +60,10 @@ All non-programme groove bands — **lead-in**, **silent groove**, and **run-out
 
 See Sections 7.1 and 8.4 of [draft-bitneedle-picture-record-format-07.txt](../../bitneedle-format/draft-bitneedle-picture-record-format-07.txt) for the normative specification.
 
-- `record-groove/src/field.rs` (mirrored in `bytes2rgb/src/field.rs`): `ToneField`, `tone_field_spans`, `quantize_5bit`, `dequantize_5bit`, `encode_toned_field`, `decode_toned_field`.
-- `record-descriptor/src/lib.rs`: `PAYLOAD_ENCODING_TONED_V3` (`"toned-v3"`, code `3`), `SEGMENT_TONE_FIELD_MAP` (`42`), `ToneFieldDescriptor`, `encode_tone_field_map`, `decode_tone_field_map`, Descriptor Identity Tag `18`, and unified 6-bit 2-2-2 RGB-LSB metadata codec (`metadata_rgb_for_level`, `metadata_level_from_rgb`, `metadata_bytes_from_rgba`).
-- `record-cut/src/descriptor/`: encodes segment `42`, validates mutual exclusion with segment `22`, and provides `paint_metadata_bytes_with` / `paint_metadata_bytes_in_place`.
+- `record-groove/src/field.rs` (Wavey Artist Source Licence): full `toned-v3` encoder & decoder (`ToneField`, `tone_field_spans`, `quantize_5bit`, `dequantize_5bit`, `encode_toned_field`, `decode_toned_field`).
+- `bytes2rgb/src/field.rs` (Apache-2.0 decoder-only): blind decoder counterpart (`ToneField`, `tone_field_spans`, `quantize_5bit`, `dequantize_5bit`, `decode_toned_field`).
+- `record-descriptor/src/lib.rs` (Apache-2.0 wire-format & decoder): `PAYLOAD_ENCODING_TONED_V3` (`"toned-v3"`, code `3`), `SEGMENT_TONE_FIELD_MAP` (`42`), `ToneFieldDescriptor`, `encode_tone_field_map`, `decode_tone_field_map`, Descriptor Identity Tag `18`, and `2-2-2` RGB-LSB decoder (`metadata_level_from_rgb`, `metadata_bytes_from_rgba`).
+- `record-cut/src/descriptor/` (Wavey Artist Source Licence): encodes segment `42`, validates mutual exclusion with segment `22`, and provides `2-2-2` RGB-LSB raster encoding (`snap_channel_2bit`, `metadata_rgb_for_level`, `paint_metadata_bytes_with`, `paint_metadata_bytes_in_place`).
 - `record-render/src/metadata_groove.rs` & `lib.rs`: `RenderOptions::groove_tone_field` (`ToneFieldRenderInput`), `adaptive_tone_field_bpp`, continuous vinyl-accented + blue-noise-dithered lead-in, silent groove, and run-out/locked groove painting.
 - `record-decode/src/lib.rs`: decodes `2-2-2` lead-in/trailer descriptors and `toned-v3` records seamlessly back to exact BRS1 bytes.
 - `record-sidecar/src/lib.rs` & `regions.rs`: preserves `tone_field` across descriptor rewrites, embeds sidecar groove runs in place via `2-2-2` RGB-LSB, and calculates live groove pixel counts for carrier masks.

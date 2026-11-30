@@ -12,11 +12,11 @@ pub mod encode;
 pub mod raster;
 
 pub use raster::{
-    paint_metadata_bytes_in_place, paint_metadata_bytes_with, DEFAULT_METADATA_BASE_RGB,
+    metadata_rgb_for_level, paint_metadata_bytes_in_place, paint_metadata_bytes_with,
+    snap_channel_2bit, DEFAULT_METADATA_BASE_RGB,
 };
 pub use record_descriptor::{
-    metadata_level_from_rgb, metadata_rgb_for_level, snap_channel_2bit, METADATA_BITS_PER_PIXEL,
-    METADATA_LEVELS,
+    metadata_level_from_rgb, METADATA_BITS_PER_PIXEL, METADATA_LEVELS,
 };
 
 pub use encode::{

@@ -48,41 +48,6 @@ pub const METADATA_BITS_PER_PIXEL: u32 = 6;
 /// The number of distinct 6-bit symbols per pixel, `2^METADATA_BITS_PER_PIXEL`.
 pub const METADATA_LEVELS: u32 = 1 << METADATA_BITS_PER_PIXEL;
 
-/// Snaps an 8-bit channel `target` to the nearest value in `0..=255` whose
-/// lowest two bits equal `q & 3`.
-///
-/// Shifts `target` by at most 2 away from the `0`/`255` walls (and at most 3
-/// at the extreme endpoints `target == 0, q == 3` or `target == 255, q == 0`).
-#[inline]
-pub fn snap_channel_2bit(target: u8, q: u8) -> u8 {
-    let t = i32::from(target);
-    let base = (t & !3) | i32::from(q & 3);
-    let mut best = base;
-    let mut best_dist = (base - t).abs();
-    for cand in [base - 4, base + 4] {
-        if (0..=255).contains(&cand) {
-            let dist = (cand - t).abs();
-            if dist < best_dist {
-                best = cand;
-                best_dist = dist;
-            }
-        }
-    }
-    best as u8
-}
-
-/// Encodes a 6-bit metadata symbol `level` (`0..64`) into the bottom two bits
-/// of each RGB channel around visual colour `target`:
-/// `(R & 3) = (level >> 4) & 3`, `(G & 3) = (level >> 2) & 3`, `(B & 3) = level & 3`.
-#[inline]
-pub fn metadata_rgb_for_level(target: [u8; 3], level: u32) -> [u8; 3] {
-    [
-        snap_channel_2bit(target[0], ((level >> 4) & 3) as u8),
-        snap_channel_2bit(target[1], ((level >> 2) & 3) as u8),
-        snap_channel_2bit(target[2], (level & 3) as u8),
-    ]
-}
-
 /// Recovers the 6-bit metadata symbol (`0..64`) from an RGB pixel's bottom
 /// two bits per channel.
 #[inline]
@@ -2511,8 +2476,8 @@ pub struct ToneFieldDescriptor {
     pub gap_switch_offsets: Vec<usize>,
 }
 
-pub fn tone_field_from_map(map: &ToneFieldDescriptor) -> record_groove::ToneField {
-    record_groove::ToneField {
+pub fn tone_field_from_map(map: &ToneFieldDescriptor) -> bytes2rgb::ToneField {
+    bytes2rgb::ToneField {
         grid_size: map.grid_size,
         bits_per_pixel: u32::from(map.bits_per_pixel),
         feedback_q8: map.feedback_q8,
@@ -2523,31 +2488,17 @@ pub fn tone_field_from_map(map: &ToneFieldDescriptor) -> record_groove::ToneFiel
     }
 }
 
-pub fn tone_field_descriptor_from_field(field: &record_groove::ToneField) -> Result<ToneFieldDescriptor> {
-    field.validate()?;
-    Ok(ToneFieldDescriptor {
-        grid_size: field.grid_size,
-        bits_per_pixel: u8::try_from(field.bits_per_pixel)
-            .context("tone field bits_per_pixel exceeds u8")?,
-        feedback_q8: field.feedback_q8,
-        gap_lightness_q8: field.gap_lightness_q8,
-        raw_8bit_cells: field.raw_8bit_cells,
-        cells: field.cells.clone(),
-        gap_switch_offsets: field.gap_switch_offsets.clone(),
-    })
-}
-
 pub fn validate_tone_field(
     field: &ToneFieldDescriptor,
     expected_byte_length: Option<usize>,
 ) -> Result<()> {
-    if !(record_groove::TONE_FIELD_MIN_GRID..=record_groove::TONE_FIELD_MAX_GRID)
+    if !(bytes2rgb::TONE_FIELD_MIN_GRID..=bytes2rgb::TONE_FIELD_MAX_GRID)
         .contains(&field.grid_size)
     {
         bail!(
             "tone field grid_size must be between {} and {}, got {}",
-            record_groove::TONE_FIELD_MIN_GRID,
-            record_groove::TONE_FIELD_MAX_GRID,
+            bytes2rgb::TONE_FIELD_MIN_GRID,
+            bytes2rgb::TONE_FIELD_MAX_GRID,
             field.grid_size
         );
     }
@@ -2565,11 +2516,11 @@ pub fn validate_tone_field(
             "tone field bits_per_pixel must be between {TONED_MIN_BITS_PER_PIXEL} and {TONED_MAX_BITS_PER_PIXEL}"
         );
     }
-    if field.feedback_q8 > record_groove::TONE_FIELD_MAX_FEEDBACK_Q8 {
+    if field.feedback_q8 > bytes2rgb::TONE_FIELD_MAX_FEEDBACK_Q8 {
         bail!(
             "tone field feedback_q8 {} exceeds maximum {}",
             field.feedback_q8,
-            record_groove::TONE_FIELD_MAX_FEEDBACK_Q8
+            bytes2rgb::TONE_FIELD_MAX_FEEDBACK_Q8
         );
     }
     if field.gap_switch_offsets.first() == Some(&0) {
@@ -2628,7 +2579,7 @@ pub fn encode_tone_field_map(
         let mut prev = [0u8; 3];
         for &c in &field.cells {
             for ch in 0..3 {
-                let q = record_groove::quantize_5bit(c[ch]);
+                let q = bytes2rgb::quantize_5bit(c[ch]);
                 deltas.push(q.wrapping_sub(prev[ch]) & 31);
                 prev[ch] = q;
             }
@@ -2674,7 +2625,7 @@ pub fn decode_tone_field_map(
         bail!("tone field map carries unknown flags 0x{flags:02x}");
     }
     let raw_8bit_cells = (flags & TONE_FIELD_FLAG_RAW_8BIT) != 0;
-    if !(record_groove::TONE_FIELD_MIN_GRID..=record_groove::TONE_FIELD_MAX_GRID)
+    if !(bytes2rgb::TONE_FIELD_MIN_GRID..=bytes2rgb::TONE_FIELD_MAX_GRID)
         .contains(&grid_size)
     {
         bail!("tone field grid_size {grid_size} is out of range");
@@ -2720,7 +2671,7 @@ pub fn decode_tone_field_map(
                 }
                 let q = prev[ch].wrapping_add(chunk[ch]) & 31;
                 prev[ch] = q;
-                rgb[ch] = record_groove::dequantize_5bit(q);
+                rgb[ch] = bytes2rgb::dequantize_5bit(q);
             }
             cells.push(rgb);
         }
@@ -3812,7 +3763,7 @@ mod tests {
         // 32x32 Brotli-compressed 5-bit field
         let cells: Vec<[u8; 3]> = (0..1024)
             .map(|i| {
-                let q = |v: usize| record_groove::dequantize_5bit(record_groove::quantize_5bit((v & 255) as u8));
+                let q = |v: usize| bytes2rgb::dequantize_5bit(bytes2rgb::quantize_5bit((v & 255) as u8));
                 [q(i * 3), q(i * 5 + 40), q(i * 7 + 90)]
             })
             .collect();
@@ -4031,31 +3982,12 @@ mod tests {
     }
 
     #[test]
-    fn every_level_round_trips_through_2bit_rgb_lsb_across_the_gamut() {
-        let targets = [
-            [0, 0, 0],
-            [1, 2, 3],
-            [64, 128, 192],
-            [128, 128, 128],
-            [255, 37, 130],
-            [252, 253, 254],
-            [255, 255, 255],
-        ];
-        for target in targets {
-            for level in 0..METADATA_LEVELS {
-                let rgb = metadata_rgb_for_level(target, level);
-                assert_eq!(
-                    metadata_level_from_rgb(rgb[0], rgb[1], rgb[2]),
-                    level,
-                    "target={target:?} level={level} painted as {rgb:?} did not read back"
-                );
-                for ch in 0..3 {
-                    let delta = (i32::from(rgb[ch]) - i32::from(target[ch])).abs();
-                    let max_delta = if target[ch] <= 1 || target[ch] >= 254 { 3 } else { 2 };
-                    assert!(
-                        delta <= max_delta,
-                        "channel {ch} shifted by {delta} > {max_delta} for target={target:?} level={level}"
-                    );
+    fn every_level_decodes_from_2bit_rgb_lsb() {
+        for r in 0u8..4 {
+            for g in 0u8..4 {
+                for b in 0u8..4 {
+                    let expected = (u32::from(r) << 4) | (u32::from(g) << 2) | u32::from(b);
+                    assert_eq!(metadata_level_from_rgb(120 + r, 64 + g, 200 + b), expected);
                 }
             }
         }
