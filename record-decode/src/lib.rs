@@ -234,7 +234,7 @@ fn record_descriptor_bytes_from_rgba(
     // is a consequence of the cut rather than a constant. The prefix is 29
     // bytes against a lead-in of some thousands of pixels, so it is never in
     // the part of the stream that spills.
-    let prefix_bytes = record_descriptor::metadata_bytes_from_grayscale_rgba(
+    let prefix_bytes = record_descriptor::metadata_bytes_from_rgba(
         rgba,
         &lead_in_indices,
         record_descriptor::RECORD_DESCRIPTOR_PREFIX_LENGTH,
@@ -246,9 +246,9 @@ fn record_descriptor_bytes_from_rgba(
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
 
     // The lead-in holds 2 428 bytes on an LP and a toned record's descriptor
-    // weighs 282, so this is the path an ordinary record takes.
+    // weighs ~700 bytes, so this is the path an ordinary record takes.
     if payload_len <= lead_in_capacity {
-        return record_descriptor::metadata_bytes_from_grayscale_rgba(
+        return record_descriptor::metadata_bytes_from_rgba(
             rgba,
             &lead_in_indices,
             payload_len,
@@ -256,28 +256,19 @@ fn record_descriptor_bytes_from_rgba(
         );
     }
 
-    // The record that overran it. The rest is in the trailer, read with the
-    // clock the band was cut with. That clock is a segment in the lead-in,
-    // so the lead-in is read to the brim first.
-    let head = record_descriptor::metadata_bytes_from_grayscale_rgba(
+    // The record that overran it. The rest sits in the trailer, read with the
+    // same self-bootstrapping 2-2-2 RGB-LSB coding as the lead-in.
+    let head = record_descriptor::metadata_bytes_from_rgba(
         rgba,
         &lead_in_indices,
         lead_in_capacity,
         "record descriptor",
-    )?;
-    let clock = record_descriptor::trailer_clock_from_stream_head(&head).context(
-        "the descriptor runs past the lead-in and does not say how its trailer is toned",
     )?;
 
     let cut_inner_radius = match u16::from_be_bytes([prefix_bytes[19], prefix_bytes[20]]) {
         0 => None,
         radius => Some(i32::from(radius)),
     };
-    // The lead-out's start angle is the programme's own, and the prefix carries
-    // the main-groove `b_value` that fixes it. The spiral family lives in a
-    // segment that may not have reached the lead-in yet; a record that spilled
-    // here is read as Archimedean, which is the family every v2 record is and
-    // the only one whose join is a pure function of `b_value`.
     let main_b_value = f64::from_be_bytes(
         prefix_bytes[11..19]
             .try_into()
@@ -300,12 +291,9 @@ fn record_descriptor_bytes_from_rgba(
     )?;
 
     let mut bytes = head;
-    bytes.extend_from_slice(&record_descriptor::band_bytes_from_toned_rgba(
+    bytes.extend_from_slice(&record_descriptor::metadata_bytes_from_rgba(
         rgba,
-        width,
-        height,
         &trailer_indices,
-        &clock,
         payload_len - lead_in_capacity,
         "record descriptor trailer",
     )?);

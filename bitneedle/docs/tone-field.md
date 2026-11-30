@@ -47,13 +47,22 @@ Every variant below passed exact bit-for-bit lossless round-trip verification (`
 | `overlay` (dark crowd + highlights) | `toned-v2` 43-pocket | 20 | 1,633 ms | 1,956 ms | 365 B | 4.36 |
 | `overlay` | `toned-v3` adaptive | 16 | **2 ms** | **2 ms** | 651 B | **1.60** |
 
+## Toned Lead-In, Silent Groove, and Run-Out (`2-2-2` RGB-LSB)
+
+All non-programme groove bands — **lead-in**, **silent groove**, and **run-out / locked groove** — share a unified, self-bootstrapping **6-bit `2-2-2` RGB-LSB** pixel coding (`R & 3`, `G & 3`, `B & 3`):
+
+- **Zero bootstrap penalty, zero palettes:** A cold decoder reads `level = ((r & 3) << 4) | ((g & 3) << 2) | (b & 3)` directly without needing the tone field or a lookup-table palette, keeping the exact 6 bpp capacity of the former greyscale ladder.
+- **Continuous toning + subtle vinyl prominence:** Lead-in and run-out sample the `32 × 32` tone field continuously around the rim and label with a gentle vinyl contrast accent (subtle +14% lift on dark/mid artwork, -14% dip on bright/white artwork, 12% desaturation) so they read slightly more clearly than the play groove like a real pressed record without clashing as a harsh mid-grey stripe.
+- **Causal blue-noise dither across written and empty pixels:** Written BRD1 descriptor pixels and empty unused carrier pixels (including the silent groove) run through one continuous causal blue-noise pass, eliminating seams at the end of the descriptor and matching the natural grain of the programme groove.
+- **Invisible sidecar writes:** Sidecars writing into `leadIn`, `silentGroove`, or `trailer` snap only the bottom 2 bits of each already-painted pixel (`±2/255`), preserving the artwork toning and dither in place.
+
 ## Wire format & code map
 
-See Section 8.4 of [draft-bitneedle-picture-record-format-07.txt](../../bitneedle-format/draft-bitneedle-picture-record-format-07.txt) for the normative specification.
+See Sections 7.1 and 8.4 of [draft-bitneedle-picture-record-format-07.txt](../../bitneedle-format/draft-bitneedle-picture-record-format-07.txt) for the normative specification.
 
 - `record-groove/src/field.rs` (mirrored in `bytes2rgb/src/field.rs`): `ToneField`, `tone_field_spans`, `quantize_5bit`, `dequantize_5bit`, `encode_toned_field`, `decode_toned_field`.
-- `record-descriptor/src/lib.rs`: `PAYLOAD_ENCODING_TONED_V3` (`"toned-v3"`, code `3`), `SEGMENT_TONE_FIELD_MAP` (`42`), `ToneFieldDescriptor`, `encode_tone_field_map`, `decode_tone_field_map`, Descriptor Identity Tag `18`.
-- `record-cut/src/descriptor/encode.rs`: encodes segment `42` and validates mutual exclusion with segments `22` and `32`.
-- `record-render/src/lib.rs`: `RenderOptions::groove_tone_field` (`ToneFieldRenderInput`), `adaptive_tone_field_bpp`, continuous silent-groove painting, and mean-tone trailer fallback in segment `35`.
-- `record-decode/src/lib.rs`: decodes `toned-v3` records seamlessly back to exact BRS1 bytes.
-- `record-sidecar/src/lib.rs` & `regions.rs`: preserves `tone_field` across descriptor rewrites and calculates live groove pixel counts for carrier masks.
+- `record-descriptor/src/lib.rs`: `PAYLOAD_ENCODING_TONED_V3` (`"toned-v3"`, code `3`), `SEGMENT_TONE_FIELD_MAP` (`42`), `ToneFieldDescriptor`, `encode_tone_field_map`, `decode_tone_field_map`, Descriptor Identity Tag `18`, and unified 6-bit 2-2-2 RGB-LSB metadata codec (`metadata_rgb_for_level`, `metadata_level_from_rgb`, `metadata_bytes_from_rgba`).
+- `record-cut/src/descriptor/`: encodes segment `42`, validates mutual exclusion with segment `22`, and provides `paint_metadata_bytes_with` / `paint_metadata_bytes_in_place`.
+- `record-render/src/metadata_groove.rs` & `lib.rs`: `RenderOptions::groove_tone_field` (`ToneFieldRenderInput`), `adaptive_tone_field_bpp`, continuous vinyl-accented + blue-noise-dithered lead-in, silent groove, and run-out/locked groove painting.
+- `record-decode/src/lib.rs`: decodes `2-2-2` lead-in/trailer descriptors and `toned-v3` records seamlessly back to exact BRS1 bytes.
+- `record-sidecar/src/lib.rs` & `regions.rs`: preserves `tone_field` across descriptor rewrites, embeds sidecar groove runs in place via `2-2-2` RGB-LSB, and calculates live groove pixel counts for carrier masks.

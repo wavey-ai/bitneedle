@@ -12,14 +12,11 @@ pub mod encode;
 pub mod raster;
 
 pub use raster::{
-    metadata_fade_pixel_count, paint_band_bytes_as_toned, paint_metadata_bytes_as_grayscale,
-    paint_unused_metadata_groove,
-    UNUSED_METADATA_GROOVE_ALPHA, UNUSED_METADATA_GROOVE_FADE_TURNS,
-    UNUSED_METADATA_GROOVE_RGB_MIN, UNUSED_METADATA_GROOVE_RGB_SPAN,
+    paint_metadata_bytes_in_place, paint_metadata_bytes_with, DEFAULT_METADATA_BASE_RGB,
 };
 pub use record_descriptor::{
-    grayscale_value_for_level, level_for_grayscale_value, METADATA_GRAYSCALE_BITS_PER_PIXEL,
-    METADATA_GRAYSCALE_BASE, METADATA_GRAYSCALE_LEVELS, METADATA_GRAYSCALE_STEP,
+    metadata_level_from_rgb, metadata_rgb_for_level, snap_channel_2bit, METADATA_BITS_PER_PIXEL,
+    METADATA_LEVELS,
 };
 
 pub use encode::{

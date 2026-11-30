@@ -3,75 +3,47 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: licence@yl.vin
 
-//! Canonical BRD1 metadata raster encoding helpers.
+//! Canonical BRD1 metadata & groove-carrier raster encoding helpers.
+//!
+//! All non-programme groove bands (lead-in, silent groove, and run-out trailer)
+//! carry 6 bits per pixel via self-bootstrapping 2-2-2 RGB-LSB coding: the
+//! bottom two bits of each RGB channel store the 6-bit symbol while the upper
+//! six bits carry the band's visual colour (continuous tone field, subtle vinyl
+//! prominence accent, dither, or neutral grey for untoned records).
 
-use anyhow::Result;
 use record_descriptor::{
-    band_byte_capacity, grayscale_value_for_level,
     metadata_byte_capacity_for_pixel_count, metadata_pixel_count_for_byte_length,
-    TrailerTone, METADATA_GRAYSCALE_BITS_PER_PIXEL,
+    metadata_rgb_for_level, METADATA_BITS_PER_PIXEL,
 };
 
-pub const UNUSED_METADATA_GROOVE_RGB_MIN: u8 = 112;
-pub const UNUSED_METADATA_GROOVE_RGB_SPAN: u8 = 32;
-pub const UNUSED_METADATA_GROOVE_ALPHA: u8 = 128;
-pub const UNUSED_METADATA_GROOVE_FADE_TURNS: f64 = 0.5;
+/// Default visual fallback colour when painting metadata bytes in place over
+/// a transparent pixel.
+pub const DEFAULT_METADATA_BASE_RGB: [u8; 3] = [128, 128, 128];
 
-pub fn metadata_fade_pixel_count(pixel_count: usize, turns: f64) -> usize {
-    if pixel_count == 0 {
-        return 0;
-    }
-
-    let pixels_per_turn = pixel_count as f64 / turns.max(0.01);
-    (pixels_per_turn * UNUSED_METADATA_GROOVE_FADE_TURNS)
-        .round()
-        .max(1.0) as usize
-}
-
-/// Paints `bytes` along `indices` in the single-tone iso-luma palette for a
-/// toned trailer/sidecar band.
+/// Paints `bytes` along `indices` using 6-bit 2-2-2 RGB-LSB coding, packing
+/// [`METADATA_BITS_PER_PIXEL`] bits MSB-first into every pixel to match
+/// [`record_descriptor::metadata_bytes_from_rgba`].
+///
+/// For each written pixel, `target_rgb(seq_index, pixel_index, current_rgba)`
+/// returns the desired visual `[r, g, b]` colour; each channel is snapped by at
+/// most ±2 (up to 3 at 0/255 endpoints) to carry its 2 data bits.
 ///
 /// Returns the number of pixels written.
-pub fn paint_band_bytes_as_toned(
-    data: &mut [u8],
-    _width: usize,
-    _height: usize,
-    indices: &[usize],
-    bytes: &[u8],
-    tone: &TrailerTone,
-) -> Result<usize> {
-    let byte_count = bytes.len().min(band_byte_capacity(indices.len(), tone));
-    let pixel_count = tone.pixel_count(byte_count).min(indices.len());
-    let taken = &indices[..pixel_count];
-    let painted = tone.encode_bytes(&bytes[..byte_count])?;
-
-    for (&pixel_index, pixel) in taken.iter().zip(painted.chunks_exact(4)) {
-        let Some(rgba_index) = pixel_index.checked_mul(4) else {
-            continue;
-        };
-        if rgba_index + 3 >= data.len() {
-            continue;
-        }
-        data[rgba_index..rgba_index + 4].copy_from_slice(pixel);
-    }
-
-    Ok(pixel_count)
-}
-
-/// Paints `bytes` along `indices` as greys from the metadata ladder, packing
-/// [`METADATA_GRAYSCALE_BITS_PER_PIXEL`] bits into every pixel. The bit order
-/// is most-significant first, matching `metadata_bytes_from_grayscale_rgba`.
-/// Returns the number of pixels written.
-pub fn paint_metadata_bytes_as_grayscale(
+pub fn paint_metadata_bytes_with<F>(
     data: &mut [u8],
     indices: &[usize],
     bytes: &[u8],
-) -> usize {
+    mut target_rgb: F,
+) -> usize
+where
+    F: FnMut(usize, usize, [u8; 4]) -> [u8; 3],
+{
     let byte_count = bytes
         .len()
         .min(metadata_byte_capacity_for_pixel_count(indices.len()));
     let pixel_count = metadata_pixel_count_for_byte_length(byte_count);
-    let bits = METADATA_GRAYSCALE_BITS_PER_PIXEL;
+    let bits = METADATA_BITS_PER_PIXEL;
+    let mask = (1u32 << bits) - 1;
 
     let mut written = 0usize;
     let mut acc = 0u32;
@@ -81,7 +53,8 @@ pub fn paint_metadata_bytes_as_grayscale(
         if *written >= pixel_count {
             return;
         }
-        let pixel_index = indices[*written];
+        let seq_index = *written;
+        let pixel_index = indices[seq_index];
         *written += 1;
         let Some(rgba_index) = pixel_index.checked_mul(4) else {
             return;
@@ -89,10 +62,17 @@ pub fn paint_metadata_bytes_as_grayscale(
         if rgba_index + 3 >= data.len() {
             return;
         }
-        let value = grayscale_value_for_level(level);
-        data[rgba_index] = value;
-        data[rgba_index + 1] = value;
-        data[rgba_index + 2] = value;
+        let current = [
+            data[rgba_index],
+            data[rgba_index + 1],
+            data[rgba_index + 2],
+            data[rgba_index + 3],
+        ];
+        let target = target_rgb(seq_index, pixel_index, current);
+        let encoded = metadata_rgb_for_level(target, level);
+        data[rgba_index] = encoded[0];
+        data[rgba_index + 1] = encoded[1];
+        data[rgba_index + 2] = encoded[2];
         data[rgba_index + 3] = 255;
     };
 
@@ -100,7 +80,7 @@ pub fn paint_metadata_bytes_as_grayscale(
         acc = (acc << 8) | byte as u32;
         acc_bits += 8;
         while acc_bits >= bits {
-            put((acc >> (acc_bits - bits)) & ((1 << bits) - 1), &mut written);
+            put((acc >> (acc_bits - bits)) & mask, &mut written);
             acc_bits -= bits;
             acc &= (1 << acc_bits) - 1;
         }
@@ -109,62 +89,26 @@ pub fn paint_metadata_bytes_as_grayscale(
     // The tail byte rarely lands on a pixel boundary; pad the last pixel out
     // with zero bits so the reader's accumulator sees the same bits back.
     if acc_bits > 0 {
-        put((acc << (bits - acc_bits)) & ((1 << bits) - 1), &mut written);
+        put((acc << (bits - acc_bits)) & mask, &mut written);
     }
 
     written
 }
 
-pub fn paint_unused_metadata_groove(
-    data: &mut [u8],
-    indices: &[usize],
-    start_pixel: usize,
-    salt: usize,
-    fade_pixels: usize,
-) {
-    for (pixel_number, &pixel_index) in indices.iter().enumerate().skip(start_pixel) {
-        let Some(rgba_index) = pixel_index.checked_mul(4) else {
-            continue;
-        };
-        if rgba_index + 3 >= data.len() {
-            continue;
+/// Paints `bytes` in place along `indices` using 6-bit 2-2-2 RGB-LSB coding,
+/// preserving each already-painted pixel's visual colour (shifting each RGB
+/// channel by at most ±2). Transparent pixels fall back to neutral mid-grey.
+///
+/// This allows descriptor rewrites and sidecar embeds on lead-in, silent
+/// groove, and run-out bands to keep the record's exact continuous artwork
+/// toning, vinyl prominence, and dither intact without needing the original
+/// artwork.
+pub fn paint_metadata_bytes_in_place(data: &mut [u8], indices: &[usize], bytes: &[u8]) -> usize {
+    paint_metadata_bytes_with(data, indices, bytes, |_seq, _pixel, current| {
+        if current[3] != 0 {
+            [current[0], current[1], current[2]]
+        } else {
+            DEFAULT_METADATA_BASE_RGB
         }
-
-        let dither = metadata_dither(pixel_index, pixel_number, salt);
-        let gray = UNUSED_METADATA_GROOVE_RGB_MIN
-            + (dither.rotate_left(1) % (UNUSED_METADATA_GROOVE_RGB_SPAN + 1));
-        let alpha = unused_metadata_alpha(pixel_number, start_pixel, fade_pixels);
-
-        data[rgba_index] = gray;
-        data[rgba_index + 1] = gray;
-        data[rgba_index + 2] = gray;
-        data[rgba_index + 3] = alpha;
-    }
-}
-
-fn unused_metadata_alpha(pixel_number: usize, start_pixel: usize, fade_pixels: usize) -> u8 {
-    let offset = pixel_number.saturating_sub(start_pixel);
-    if fade_pixels == 0 || offset >= fade_pixels {
-        return UNUSED_METADATA_GROOVE_ALPHA;
-    }
-
-    let t = ((offset + 1) as f64 / fade_pixels as f64).clamp(0.0, 1.0);
-    let eased = t * t * (3.0 - 2.0 * t);
-    let alpha = 255.0 - ((255.0 - f64::from(UNUSED_METADATA_GROOVE_ALPHA)) * eased);
-
-    alpha
-        .round()
-        .clamp(f64::from(UNUSED_METADATA_GROOVE_ALPHA), 255.0) as u8
-}
-
-fn metadata_dither(pixel_index: usize, sequence_index: usize, salt: usize) -> u8 {
-    let mut value = pixel_index as u64;
-    value ^= (sequence_index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    value ^= (salt as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value ^= value >> 30;
-    value = value.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value ^= value >> 27;
-    value = value.wrapping_mul(0x94d0_49bb_1331_11eb);
-    value ^= value >> 31;
-    (value & 0xff) as u8
+    })
 }

@@ -15,46 +15,6 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload as AeadPayload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use record_core::{SpiralFamily, SPIRAL_FAMILY_VARI_PITCH_CODE};
-use record_groove::{TonedConfig, TonedPalette};
-
-/// Single-colour iso-luma encoding used for a toned trailer/sidecar band
-/// (`run_out_tone`, segment 35).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrailerTone {
-    pub base: [u8; 3],
-    pub luma_tolerance: u8,
-    pub bits_per_pixel: u32,
-}
-
-impl TrailerTone {
-    pub fn pixel_count(self, byte_length: usize) -> usize {
-        (byte_length * 8).div_ceil(self.bits_per_pixel as usize)
-    }
-
-    pub fn byte_capacity(self, pixel_count: usize) -> usize {
-        pixel_count * self.bits_per_pixel as usize / 8
-    }
-
-    pub fn encode_bytes(self, bytes: &[u8]) -> Result<Vec<u8>> {
-        let palette = TonedPalette::shared(TonedConfig {
-            base: self.base,
-            luma_tolerance: self.luma_tolerance,
-            bits_per_pixel: self.bits_per_pixel,
-            ordering: record_groove::ToneOrdering::default(),
-        })?;
-        Ok(palette.bytes_to_rgba(bytes))
-    }
-
-    pub fn decode_rgba(self, rgba: &[u8], byte_length: usize) -> Result<Vec<u8>> {
-        let palette = TonedPalette::shared(TonedConfig {
-            base: self.base,
-            luma_tolerance: self.luma_tolerance,
-            bits_per_pixel: self.bits_per_pixel,
-            ordering: record_groove::ToneOrdering::default(),
-        })?;
-        palette.rgba_to_bytes(rgba, Some(byte_length))
-    }
-}
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::convert::TryInto;
@@ -74,65 +34,60 @@ pub const RECORD_DESCRIPTOR_VERSION_HOUSE: u8 = 5;
 /// the rim, so a reader gets it first.
 pub const RECORD_DESCRIPTOR_PREFIX_LENGTH: usize = 29;
 
-/// How many bits of the metadata stream each grey pixel carries.
+/// How many bits of a metadata or groove-carrier stream each pixel carries.
 ///
-/// A reader reads the lead-in and the run-out before it knows anything about
-/// the record, so both bands are painted in plain grey. A toned band or a
-/// palette-coded band would need a palette that the reader lacks at that point.
+/// Every non-programme groove band — lead-in, silent groove, and run-out
+/// trailer — uses self-bootstrapping 2-2-2 RGB-LSB coding: two low bits per
+/// channel (`R & 3`, `G & 3`, `B & 3`), giving six bits per pixel. A decoder
+/// reads any band directly with zero prior palette or tone-field knowledge,
+/// while an encoder is free to paint the upper six bits of each channel in
+/// any visual colour (continuous tone field, vinyl contrast accent, dither,
+/// or neutral grey for untoned records).
+pub const METADATA_BITS_PER_PIXEL: u32 = 6;
+
+/// The number of distinct 6-bit symbols per pixel, `2^METADATA_BITS_PER_PIXEL`.
+pub const METADATA_LEVELS: u32 = 1 << METADATA_BITS_PER_PIXEL;
+
+/// Snaps an 8-bit channel `target` to the nearest value in `0..=255` whose
+/// lowest two bits equal `q & 3`.
 ///
-/// The carrier needs six bits per pixel. The run-out went from four turns to
-/// two turns. At six bits per pixel, the lead-in and a two-turn run-out
-/// together hold more descriptor than the four-turn band held at four bits.
-pub const METADATA_GRAYSCALE_BITS_PER_PIXEL: u32 = 6;
-
-/// The number of distinct greys, `2^METADATA_GRAYSCALE_BITS_PER_PIXEL`.
-pub const METADATA_GRAYSCALE_LEVELS: u32 = 1 << METADATA_GRAYSCALE_BITS_PER_PIXEL;
-
-/// The gap between adjacent levels.
-///
-/// The step is one. A record decodes from the PNG that it was cut as,
-/// losslessly and at its own raster. The path holds no resample, no
-/// recompression and no print-and-scan step, so each pixel reaches the reader
-/// with the value that the cutter wrote. A wider step would give tolerance
-/// against drift that this path excludes, and it would spread the band toward
-/// black and white.
-///
-/// Adjacent rungs put the sixty-four levels in sixty-four values, so the whole
-/// band sits in the middle of the range.
-pub const METADATA_GRAYSCALE_STEP: u8 = 1;
-
-/// The darkest grey on the ladder.
-///
-/// The window is centred, so the band holds mid-grey values. Sixty-four rungs
-/// one apart span sixty-four values, and that window in the middle of 0..=255
-/// sits at 96..=159. The lead-in paints inside 96..=159, so the descriptor
-/// bands read as one flat grey ring at the rim and at the label.
-pub const METADATA_GRAYSCALE_BASE: u8 =
-    ((255 - (METADATA_GRAYSCALE_LEVELS - 1) * METADATA_GRAYSCALE_STEP as u32) / 2) as u8;
-
-/// The lightest grey on the ladder.
-pub const METADATA_GRAYSCALE_TOP: u8 =
-    METADATA_GRAYSCALE_BASE + ((METADATA_GRAYSCALE_LEVELS - 1) as u8) * METADATA_GRAYSCALE_STEP;
-
-/// The grey a level is painted as.
-pub fn grayscale_value_for_level(level: u32) -> u8 {
-    METADATA_GRAYSCALE_BASE + ((level % METADATA_GRAYSCALE_LEVELS) as u8) * METADATA_GRAYSCALE_STEP
+/// Shifts `target` by at most 2 away from the `0`/`255` walls (and at most 3
+/// at the extreme endpoints `target == 0, q == 3` or `target == 255, q == 0`).
+#[inline]
+pub fn snap_channel_2bit(target: u8, q: u8) -> u8 {
+    let t = i32::from(target);
+    let base = (t & !3) | i32::from(q & 3);
+    let mut best = base;
+    let mut best_dist = (base - t).abs();
+    for cand in [base - 4, base + 4] {
+        if (0..=255).contains(&cand) {
+            let dist = (cand - t).abs();
+            if dist < best_dist {
+                best = cand;
+                best_dist = dist;
+            }
+        }
+    }
+    best as u8
 }
 
-/// The level a grey reads back as.
-///
-/// The match is exact. The band is lossless end to end, so a value off the
-/// ladder came from a source other than a Bitneedle cutter. A nearest-rung
-/// match would give a corrupted record a plausible reading. This function
-/// therefore refuses a value off the ladder, ahead of the CRC check.
-pub fn level_for_grayscale_value(value: u8) -> Option<u32> {
-    let offset = value.checked_sub(METADATA_GRAYSCALE_BASE)? as u32;
-    let step = METADATA_GRAYSCALE_STEP as u32;
-    if offset % step != 0 {
-        return None;
-    }
-    let level = offset / step;
-    (level < METADATA_GRAYSCALE_LEVELS).then_some(level)
+/// Encodes a 6-bit metadata symbol `level` (`0..64`) into the bottom two bits
+/// of each RGB channel around visual colour `target`:
+/// `(R & 3) = (level >> 4) & 3`, `(G & 3) = (level >> 2) & 3`, `(B & 3) = level & 3`.
+#[inline]
+pub fn metadata_rgb_for_level(target: [u8; 3], level: u32) -> [u8; 3] {
+    [
+        snap_channel_2bit(target[0], ((level >> 4) & 3) as u8),
+        snap_channel_2bit(target[1], ((level >> 2) & 3) as u8),
+        snap_channel_2bit(target[2], (level & 3) as u8),
+    ]
+}
+
+/// Recovers the 6-bit metadata symbol (`0..64`) from an RGB pixel's bottom
+/// two bits per channel.
+#[inline]
+pub fn metadata_level_from_rgb(r: u8, g: u8, b: u8) -> u32 {
+    (u32::from(r & 3) << 4) | (u32::from(g & 3) << 2) | u32::from(b & 3)
 }
 
 /// Fixed by the BRD1 v2 format: a release commitment is always SHA-256, and a
@@ -2072,109 +2027,11 @@ pub struct DescriptorPrefix {
 pub fn metadata_pixel_count_for_byte_length(byte_length: usize) -> usize {
     byte_length
         .saturating_mul(8)
-        .div_ceil(METADATA_GRAYSCALE_BITS_PER_PIXEL as usize)
+        .div_ceil(METADATA_BITS_PER_PIXEL as usize)
 }
 
 pub fn metadata_byte_capacity_for_pixel_count(pixel_count: usize) -> usize {
-    pixel_count.saturating_mul(METADATA_GRAYSCALE_BITS_PER_PIXEL as usize) / 8
-}
-
-/// The luma windows a one-tone band's palette is tried at, tightest first.
-///
-/// A tone near black or near white has few colours at its own luma, and it
-/// needs a wider window than a tone in the middle of the range. A window wider
-/// than the palette needs moves the pixels of the band away from the tone that
-/// it is cut in.
-pub const TRAILER_LUMA_TOLERANCES: [u8; 6] = [2, 4, 6, 10, 16, 24];
-
-/// The bits that a pixel of a one-tone band carries. This rate matches the
-/// grey ladder, so the band keeps the capacity that it had in grey.
-pub const TRAILER_BITS_PER_PIXEL: u32 = METADATA_GRAYSCALE_BITS_PER_PIXEL;
-
-/// A clock for a band cut in one tone: two pockets, both that tone.
-/// Single-tone iso-luma encoding for a toned trailer/sidecar band.
-///
-/// Derived from `tone` alone, so the wire carries the colour alone (`run_out_tone`).
-pub fn trailer_clock(tone: [u8; 3]) -> Result<TrailerTone> {
-    let luma_tolerance = TRAILER_LUMA_TOLERANCES
-        .into_iter()
-        .find(|&tolerance| TonedPalette::new(tone, tolerance, TRAILER_BITS_PER_PIXEL).is_ok())
-        .with_context(|| {
-            format!(
-                "no iso-luma palette of {} colours exists around #{:02X}{:02X}{:02X}",
-                1 << TRAILER_BITS_PER_PIXEL,
-                tone[0],
-                tone[1],
-                tone[2]
-            )
-        })?;
-    Ok(TrailerTone {
-        base: tone,
-        luma_tolerance,
-        bits_per_pixel: TRAILER_BITS_PER_PIXEL,
-    })
-}
-
-/// The trailer tone read from as much of the descriptor stream as the lead-in holds.
-pub fn trailer_clock_from_stream_head(head: &[u8]) -> Result<TrailerTone> {
-    let tone = run_out_tone_from_partial_stream(head)
-        .context("the lead-in carries no trailer tone")?;
-    trailer_clock(tone)
-}
-
-/// Bytes a band of `pixel_count` pixels holds at this trailer tone's rate.
-pub fn band_byte_capacity(pixel_count: usize, tone: &TrailerTone) -> usize {
-    tone.byte_capacity(pixel_count)
-}
-
-/// A band's bytes, read back through the single-tone iso-luma palette it was cut with.
-pub fn band_bytes_from_toned_rgba(
-    rgba: &[u8],
-    _width: usize,
-    _height: usize,
-    indices: &[usize],
-    tone: &TrailerTone,
-    byte_length: usize,
-    label: &str,
-) -> Result<Vec<u8>> {
-    let pixel_count = tone.pixel_count(byte_length);
-    if indices.len() < pixel_count {
-        bail!("{label} spiral capacity is too small");
-    }
-
-    let taken = &indices[..pixel_count];
-    let mut pixels = Vec::with_capacity(pixel_count * 4);
-    for &pixel_index in taken {
-        let rgba_index = pixel_index
-            .checked_mul(4)
-            .context("band RGBA index overflow")?;
-        if rgba_index + 3 >= rgba.len() {
-            bail!("{label} spiral pixel index is outside RGBA buffer");
-        }
-        if rgba[rgba_index + 3] == 0 {
-            bail!("{label} spiral pixel is empty");
-        }
-        pixels.extend_from_slice(&rgba[rgba_index..rgba_index + 4]);
-    }
-
-    tone.decode_rgba(&pixels, byte_length)
-        .with_context(|| format!("{label} is not written in the tone the band was cut in"))
-}
-
-/// The tone the trailer was cut in, read out of however much of the stream is
-/// in hand.
-///
-/// A reader needs this tone before it walks the trailer. The encoder writes it
-/// in the lead-in, which the grey ladder reads without prior knowledge. This
-/// scan is deliberately lenient: it checks no CRC, no segment count and no
-/// completeness.
-pub fn run_out_tone_from_partial_stream(bytes: &[u8]) -> Option<[u8; 3]> {
-    let payload = segment_from_partial_stream(bytes, SEGMENT_LEAD_OUT_GEOMETRY)?;
-    if payload.len() < 4 {
-        return None;
-    }
-
-    Some([payload[1], payload[2], payload[3]])
+    pixel_count.saturating_mul(METADATA_BITS_PER_PIXEL as usize) / 8
 }
 
 /// The lead-out geometry revision, read out of however much of the stream is
@@ -2313,7 +2170,9 @@ fn segment_from_partial_stream(bytes: &[u8], wanted: u8) -> Option<&[u8]> {
     None
 }
 
-pub fn metadata_bytes_from_grayscale_rgba(
+/// Decodes `byte_length` bytes from `indices` along a 6-bit 2-2-2 RGB-LSB
+/// groove band (lead-in, silent groove, or run-out trailer).
+pub fn metadata_bytes_from_rgba(
     rgba: &[u8],
     indices: &[usize],
     byte_length: usize,
@@ -2324,7 +2183,7 @@ pub fn metadata_bytes_from_grayscale_rgba(
         bail!("{label} spiral capacity is too small");
     }
 
-    let bits = METADATA_GRAYSCALE_BITS_PER_PIXEL;
+    let bits = METADATA_BITS_PER_PIXEL;
     let mut bytes = Vec::with_capacity(byte_length);
     let mut acc = 0u32;
     let mut acc_bits = 0u32;
@@ -2337,19 +2196,14 @@ pub fn metadata_bytes_from_grayscale_rgba(
             bail!("{label} spiral pixel index is outside RGBA buffer");
         }
 
-        let red = rgba[rgba_index];
-        let green = rgba[rgba_index + 1];
-        let blue = rgba[rgba_index + 2];
         if rgba[rgba_index + 3] == 0 {
             bail!("{label} spiral pixel is empty");
         }
-        if red != green || green != blue {
-            bail!("{label} metadata pixel is not grayscale");
-        }
-
-        let Some(level) = level_for_grayscale_value(red) else {
-            bail!("{label} metadata pixel is outside the grayscale ladder");
-        };
+        let level = metadata_level_from_rgb(
+            rgba[rgba_index],
+            rgba[rgba_index + 1],
+            rgba[rgba_index + 2],
+        );
 
         acc = (acc << bits) | level;
         acc_bits += bits;
@@ -4177,83 +4031,40 @@ mod tests {
     }
 
     #[test]
-    fn every_level_round_trips_through_its_grey() {
-        for level in 0..METADATA_GRAYSCALE_LEVELS {
-            let grey = grayscale_value_for_level(level);
-            assert_eq!(
-                level_for_grayscale_value(grey),
-                Some(level),
-                "level {level} painted as {grey} did not read back"
-            );
-        }
-    }
-
-    /// The band holds mid-grey values.
-    ///
-    /// The descriptor paints inside the mid-grey window, away from black and
-    /// white. The lead-in and the run-out are visible rings, and a ladder that
-    /// reaches the ends of the range draws them as a barcode.
-    /// Sixty-four rungs one value apart occupy sixty-four values, and those
-    /// sit in the middle with ninety-six values of headroom either side.
-    #[test]
-    fn the_ladder_is_mid_grey_at_both_ends() {
-        let darkest = grayscale_value_for_level(0);
-        let lightest = grayscale_value_for_level(METADATA_GRAYSCALE_LEVELS - 1);
-
-        assert_eq!(darkest, METADATA_GRAYSCALE_BASE);
-        assert_eq!(lightest, METADATA_GRAYSCALE_TOP);
-        assert_eq!((darkest, lightest), (96, 159));
-
-        // Centred: the room below the darkest rung equals the room above the
-        // lightest, so the band cannot creep toward either end unnoticed.
-        assert_eq!(i32::from(darkest), 255 - i32::from(lightest));
-    }
-
-    /// A value off the ladder is refused, and it is never rounded to the
-    /// nearest rung.
-    ///
-    /// The band is lossless end to end. The path holds no resample, no
-    /// recompression and no print-and-scan step, so each pixel arrives with the
-    /// value that the cutter wrote. A value off the ladder came from another
-    /// source. A nearest-rung match would give a corrupted record a plausible
-    /// reading, and it would leave the CRC as the first check to report the
-    /// fault.
-    #[test]
-    fn a_grey_off_the_ladder_is_refused() {
-        // Every value below the band and above it.
-        for value in 0..METADATA_GRAYSCALE_BASE {
-            assert_eq!(
-                level_for_grayscale_value(value),
-                None,
-                "{value} is below the band"
-            );
-        }
-        for value in (METADATA_GRAYSCALE_TOP + 1)..=255 {
-            assert_eq!(
-                level_for_grayscale_value(value),
-                None,
-                "{value} is above the band"
-            );
-        }
-        // And, when the step ever widens again, the gaps between the rungs.
-        if METADATA_GRAYSCALE_STEP > 1 {
-            for level in 0..(METADATA_GRAYSCALE_LEVELS - 1) {
-                let between = grayscale_value_for_level(level) + 1;
+    fn every_level_round_trips_through_2bit_rgb_lsb_across_the_gamut() {
+        let targets = [
+            [0, 0, 0],
+            [1, 2, 3],
+            [64, 128, 192],
+            [128, 128, 128],
+            [255, 37, 130],
+            [252, 253, 254],
+            [255, 255, 255],
+        ];
+        for target in targets {
+            for level in 0..METADATA_LEVELS {
+                let rgb = metadata_rgb_for_level(target, level);
                 assert_eq!(
-                    level_for_grayscale_value(between),
-                    None,
-                    "{between} falls between two rungs"
+                    metadata_level_from_rgb(rgb[0], rgb[1], rgb[2]),
+                    level,
+                    "target={target:?} level={level} painted as {rgb:?} did not read back"
                 );
+                for ch in 0..3 {
+                    let delta = (i32::from(rgb[ch]) - i32::from(target[ch])).abs();
+                    let max_delta = if target[ch] <= 1 || target[ch] >= 254 { 3 } else { 2 };
+                    assert!(
+                        delta <= max_delta,
+                        "channel {ch} shifted by {delta} > {max_delta} for target={target:?} level={level}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn the_ladder_carries_more_bits_than_the_nibble_encoding_it_replaced() {
-        // The run-out went from four turns to two; the bits per pixel have to
-        // make that back or the descriptor a record can carry shrinks.
+    fn six_bit_coding_carries_more_bits_than_the_nibble_encoding_it_replaced() {
         assert!(
-            METADATA_GRAYSCALE_BITS_PER_PIXEL > 4,
+            METADATA_BITS_PER_PIXEL > 4,
             "six bits per pixel is what pays for the shorter run-out"
         );
         let pixels = 5197; // single45 lead-in + two-turn run-out
