@@ -25,6 +25,7 @@ export const encryptCacheEntry: (a: number, b: number, c: number, d: number, e: 
 export const extractBitneedlePackageSection: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const extractLabelThumbnail: (a: number, b: number, c: number, d: number) => [number, number, number];
 export const inferRecordProfileFromPng: (a: number, b: number) => [number, number, number, number];
+export const initPanicHook: () => void;
 export const inspectBitneedlePackageJson: (a: number, b: number) => [number, number, number, number];
 export const programmeMapFromChunkStreamJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const recordDescriptorMagic: () => [number, number];
@@ -38,7 +39,6 @@ export const wasmpayloaddecoderesult_chunkStreamBytes: (a: number) => [number, n
 export const wasmpayloaddecoderesult_metadataJson: (a: number) => [number, number];
 export const wasmpayloaddecoderesult_payloadBytes: (a: number) => [number, number];
 export const wasmpayloaddecoderesult_silenceMapJson: (a: number) => [number, number];
-export const initPanicHook: () => void;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;
 export const __wbindgen_malloc: (a: number, b: number) => number;
 export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
