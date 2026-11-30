@@ -3173,7 +3173,16 @@ fn groove_field_track(
     };
     field.validate()?;
 
-    let descriptor = record_descriptor::tone_field_descriptor_from_field(&field)?;
+    let descriptor = record_descriptor::ToneFieldDescriptor {
+        grid_size: field.grid_size,
+        bits_per_pixel: u8::try_from(field.bits_per_pixel)
+            .context("tone field bits_per_pixel exceeds u8")?,
+        feedback_q8: field.feedback_q8,
+        gap_lightness_q8: field.gap_lightness_q8,
+        raw_8bit_cells: field.raw_8bit_cells,
+        cells: field.cells.clone(),
+        gap_switch_offsets: field.gap_switch_offsets.clone(),
+    };
     record_descriptor::validate_tone_field(&descriptor, Some(codes.len()))?;
     let report_json = serde_json::json!({
         "encoding": PAYLOAD_ENCODING_TONED_V3,

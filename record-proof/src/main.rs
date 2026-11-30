@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! `record-proof <record.png> [out.png] [--json]`
 //!
 //! Post-processes a record PNG into a print proof: same disc, transparent

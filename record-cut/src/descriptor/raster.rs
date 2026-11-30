@@ -13,12 +13,47 @@
 
 use record_descriptor::{
     metadata_byte_capacity_for_pixel_count, metadata_pixel_count_for_byte_length,
-    metadata_rgb_for_level, METADATA_BITS_PER_PIXEL,
+    METADATA_BITS_PER_PIXEL,
 };
 
 /// Default visual fallback colour when painting metadata bytes in place over
 /// a transparent pixel.
 pub const DEFAULT_METADATA_BASE_RGB: [u8; 3] = [128, 128, 128];
+
+/// Snaps an 8-bit channel `target` to the nearest value in `0..=255` whose
+/// lowest two bits equal `q & 3`.
+///
+/// Shifts `target` by at most 2 away from the `0`/`255` walls (and at most 3
+/// at the extreme endpoints `target == 0, q == 3` or `target == 255, q == 0`).
+#[inline]
+pub fn snap_channel_2bit(target: u8, q: u8) -> u8 {
+    let t = i32::from(target);
+    let base = (t & !3) | i32::from(q & 3);
+    let mut best = base;
+    let mut best_dist = (base - t).abs();
+    for cand in [base - 4, base + 4] {
+        if (0..=255).contains(&cand) {
+            let dist = (cand - t).abs();
+            if dist < best_dist {
+                best = cand;
+                best_dist = dist;
+            }
+        }
+    }
+    best as u8
+}
+
+/// Encodes a 6-bit metadata symbol `level` (`0..64`) into the bottom two bits
+/// of each RGB channel around visual colour `target`:
+/// `(R & 3) = (level >> 4) & 3`, `(G & 3) = (level >> 2) & 3`, `(B & 3) = level & 3`.
+#[inline]
+pub fn metadata_rgb_for_level(target: [u8; 3], level: u32) -> [u8; 3] {
+    [
+        snap_channel_2bit(target[0], ((level >> 4) & 3) as u8),
+        snap_channel_2bit(target[1], ((level >> 2) & 3) as u8),
+        snap_channel_2bit(target[2], (level & 3) as u8),
+    ]
+}
 
 /// Paints `bytes` along `indices` using 6-bit 2-2-2 RGB-LSB coding, packing
 /// [`METADATA_BITS_PER_PIXEL`] bits MSB-first into every pixel to match
@@ -111,4 +146,41 @@ pub fn paint_metadata_bytes_in_place(data: &mut [u8], indices: &[usize], bytes: 
             DEFAULT_METADATA_BASE_RGB
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use record_descriptor::{metadata_level_from_rgb, METADATA_LEVELS};
+
+    #[test]
+    fn every_level_round_trips_through_2bit_rgb_lsb_across_the_gamut() {
+        let targets = [
+            [0, 0, 0],
+            [1, 2, 3],
+            [64, 128, 192],
+            [128, 128, 128],
+            [255, 37, 130],
+            [252, 253, 254],
+            [255, 255, 255],
+        ];
+        for target in targets {
+            for level in 0..METADATA_LEVELS {
+                let rgb = metadata_rgb_for_level(target, level);
+                assert_eq!(
+                    metadata_level_from_rgb(rgb[0], rgb[1], rgb[2]),
+                    level,
+                    "target={target:?} level={level} painted as {rgb:?} did not read back"
+                );
+                for ch in 0..3 {
+                    let delta = (i32::from(rgb[ch]) - i32::from(target[ch])).abs();
+                    let max_delta = if target[ch] <= 1 || target[ch] >= 254 { 3 } else { 2 };
+                    assert!(
+                        delta <= max_delta,
+                        "channel {ch} shifted by {delta} > {max_delta} for target={target:?} level={level}"
+                    );
+                }
+            }
+        }
+    }
 }

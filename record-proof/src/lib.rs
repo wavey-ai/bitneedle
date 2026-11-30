@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Print-proof post-processing for bitneedle picture records.
 //!
 //! A record PNG is a 576×576 RGBA image whose disc is opaque and whose four

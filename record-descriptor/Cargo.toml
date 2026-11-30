@@ -16,4 +16,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 record-core = { path = "../record-core", version = "0.1.9" }
-record-groove = { path = "../record-groove", version = "0.1.9" }
+bytes2rgb = { path = "../bytes2rgb", version = "0.1.9" }
