@@ -280,11 +280,10 @@ pub const RUN_OUT_INNER_GAP_PX: f64 = 10.0;
 pub const LEAD_OUT_BYTE_CAPACITY: u32 = 512;
 
 pub const LEAD_IN_OUTER_EDGE_INSET: i32 = 1;
-/// Mirrors `record_descriptor::METADATA_GRAYSCALE_BITS_PER_PIXEL`, which owns
-/// the encoding. This crate sits below that crate, so it declares its own copy.
-/// The two values must agree. The capacity helpers here and the painting there
-/// are the same arithmetic from opposite ends.
-pub const METADATA_GRAYSCALE_BITS_PER_PIXEL: u32 = 6;
+/// Mirrors `record_descriptor::METADATA_BITS_PER_PIXEL`, which owns the
+/// 6-bit 2-2-2 RGB-LSB metadata encoding. This crate sits below that crate, so
+/// it declares its own copy. The two values must agree.
+pub const METADATA_BITS_PER_PIXEL: u32 = 6;
 pub const KNOWN_RECORD_PROFILES: &[&str] = &["single45", "single45vintage", "ten", "lp"];
 
 pub const RECORD_STREAM_MAGIC: &[u8; 4] = b"BRS1";
@@ -1477,11 +1476,11 @@ pub fn rgb24_pixel_count_for_byte_length(byte_length: usize) -> usize {
 pub fn metadata_pixel_count_for_byte_length(byte_length: usize) -> usize {
     byte_length
         .saturating_mul(8)
-        .div_ceil(METADATA_GRAYSCALE_BITS_PER_PIXEL as usize)
+        .div_ceil(METADATA_BITS_PER_PIXEL as usize)
 }
 
 pub fn metadata_byte_capacity_for_pixel_count(pixel_count: usize) -> usize {
-    pixel_count.saturating_mul(METADATA_GRAYSCALE_BITS_PER_PIXEL as usize) / 8
+    pixel_count.saturating_mul(METADATA_BITS_PER_PIXEL as usize) / 8
 }
 
 fn lead_in_spiral_pitch_for_geometry(g: &RecordGeometry) -> f64 {
@@ -2557,7 +2556,7 @@ pub fn lead_out_traced_byte_capacity(
     )?;
 
     let bytes = (trace.indices.len() as u64)
-        .saturating_mul(u64::from(METADATA_GRAYSCALE_BITS_PER_PIXEL))
+        .saturating_mul(u64::from(METADATA_BITS_PER_PIXEL))
         / 8;
     Ok(u32::try_from(bytes).unwrap_or(u32::MAX))
 }

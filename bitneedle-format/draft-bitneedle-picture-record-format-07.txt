@@ -994,38 +994,31 @@ and that surplus is addressable groove which this document does not promise.
 
 ### 7.1 Pixel Encoding
 
-The descriptor is a bit stream. The header spiral paints it six bits to a
-pixel as a rung on a grey ladder. The trailer carrier paints it at the same
-rate in the palette of Section 7.1.1.
+The descriptor is a bit stream. Both the header spiral (lead-in) and the
+trailer carrier (run-out and locked groove) — as well as all groove sidecar
+carriers — paint six bits to a pixel using self-bootstrapping 2-2-2 RGB-LSB
+coding:
 
     bits per pixel = 6
     levels         = 64
-    step           = 1
-    base           = (255 - (levels - 1) * step) / 2 = 96
-    grey(level)    = base + (level mod 64) * step
+    r2 = (level >> 4) & 3
+    g2 = (level >> 2) & 3
+    b2 = level & 3
 
-The ladder is therefore the sixty-four consecutive greys 96 through 159. A
-level is painted as an opaque grey: R, G, and B MUST be equal, alpha MUST be
-non-zero, and the value MUST be one of those rungs.
+For a desired visual colour `(target_r, target_g, target_b)`, each channel is
+snapped to the nearest integer in `0..=255` whose lowest two bits equal its
+2-bit nibble (`(c & 3) == q`, shifting each channel by at most 2 away from the
+`0`/`255` endpoints, or at most 3 at `0`/`255`), with `alpha = 255`.
 
-The band is centred deliberately. The lead-in and the run-out are rings that
-a person sees, and a ladder reaching for the ends of the range draws them as
-a barcode of black and white pixels rather than as a grey ring. Sixty-four
-rungs one value apart need only sixty-four values, which leaves ninety-six
-values of headroom below the darkest rung and the same above the lightest.
+Decoders MUST recover each 6-bit level directly from any opaque pixel:
 
-Decoders MUST recover a level by exact match,
+    level(r, g, b) = ((r & 3) << 4) | ((g & 3) << 2) | (b & 3)
 
-    level(value) = value - base,  rejected unless 0 <= level < 64
-
-and MUST refuse a pixel whose value is not a rung, whose channels are
-unequal, or whose alpha is zero. The match is exact rather than nearest
-because the band is lossless from cutter to reader: a record is decoded from
-the PNG it was cut as, at its own raster, with no resample, no recompression
-and no print-and-scan in the path. A value that is not a rung did not come
-off a canonical encoder, and snapping it to the nearest one would turn a
-corrupted record into a plausible one and leave the CRC of Section 7.5 to be
-the first thing that noticed.
+and MUST refuse a pixel whose alpha is zero. Because decoding inspects only
+the lowest two bits of each channel, a cold reader requires no prior palette,
+tone field, or artwork knowledge to decode either the lead-in or a spilled
+trailer; integrity is verified by the `BRD1` magic, prefix bounds, and the
+BRD1 CRC-32 of Section 7.5.
 
 Levels are concatenated most significant bit first, and the resulting bit
 stream is cut into octets most significant bit first. The pixel count for a
@@ -1040,41 +1033,30 @@ decoders MUST ignore them.
 
 Decoders MUST derive descriptor length from the BRD1 prefix.
 
-#### 7.1.1 The Trailer Band
+#### 7.1.1 Visual Toning and Empty Carrier Dithering
 
-The header spiral is a bootstrap band. A reader reaches it holding nothing,
-so it is painted in the grey ladder above.
+Because the upper six bits of every RGB channel are unconstrained by the
+decoder, canonical encoders paint the lead-in, silent groove, and run-out
+trailer using the record's own tone (the continuous `toned-v3` tone field
+sampled at `(x, y)`, a `toned-v1` base colour, an explicit `run_out_tone`
+override, or neutral mid-grey for untoned records) combined with causal
+blue-noise dithering along the spiral:
 
-The trailer carrier is not a bootstrap band. A reader reaches it holding the
-octets that the header spiral carried, and those octets state how the trailer
-is painted. The band crosses the artwork nearest the label, and it carries
-data rather than a visible message. It is therefore painted in the colours
-that the picture already holds at that radius.
+* Framing bands (lead-in and run-out/lock) apply a subtle vinyl contrast
+  accent so they remain slightly more noticeable than the programme groove,
+  like the wider-pitch lead-in and dead wax of a pressed vinyl record, while
+  still blending harmoniously with dark, vivid, and white artwork.
+* The silent groove follows the programme's tone directly with matching
+  blue-noise grain so empty carrier pixels transition seamlessly from the
+  programme.
+* Written descriptor pixels and empty unused carrier pixels in the same band
+  share one continuous toning and blue-noise pass, eliminating visible seams
+  at the end of the descriptor.
 
-The palette is an iso-luma palette around a base tone. It holds 64 colours at
-six bits to a pixel, which is the rate of the grey ladder. The colours share
-the base tone's Rec. 709 luma within a stated tolerance, so a painted turn and
-an unpainted turn carry the same brightness.
-
-A record takes one of two tonings. A record that declares a tone in segment 35
-paints the whole band in one palette around that tone. A record that declares
-a wheel in segment 32 paints each pixel in the palette of the pocket it
-passes through. An encoder MUST place segment 35 and segment 32 ahead of every
-segment whose length a writer chooses, so a reader holds the toning before it
-reaches the band.
-
-An encoder MUST refuse a cut whose descriptor passes the capacity of the
-header spiral and whose toning does not fit in that spiral.
-
-The split between the two bands falls on an octet. The header spiral fills
-first, to floor(P * 6 / 8) octets for P header pixels. The trailer carries the
-rest. Each band packs its own bits, and no octet spans the two.
-
-This replaces the draft-04 encoding, which spent a whole pixel on four bits
-and placed all sixteen levels between 120 and 135. Six bits per pixel is what
-pays for the run-out of Section 6.5 being narrower than the band it replaced:
-the header spiral and a two-turn run-out together carry more descriptor at
-six bits than the four-turn band carried at four.
+The split between the header spiral and trailer falls on an octet. The header
+spiral fills first, to floor(P * 6 / 8) octets for P header pixels. The
+trailer carries any remainder. Each band packs its own bits, and no octet
+spans the two.
 
 ### 7.2 Prefix
 
@@ -2628,10 +2610,11 @@ wire:
 A decoder holds the descriptor length from the prefix before it walks any
 band, so both sides compute one split.
 
-The leadIn run is painted in the grey ladder of Section 7.1. The silentGroove
-and trailer runs are painted in the palette of Section 7.1.1. A record that
-offers no palette offers neither band, and an encoder MUST NOT set flag 0x10 or
-0x20 for such a record.
+All three groove runs (`leadIn`, `silentGroove`, and `trailer`) are painted in
+the 6-bit 2-2-2 RGB-LSB coding of Section 7.1. Sidecar writers SHOULD preserve
+each existing pixel's visual RGB colour in place (nudging only the bottom two
+bits per channel) so embedding a sidecar leaves the continuous artwork toning
+and dither visually unchanged.
 
 The silentGroove pixels are protected from every pair carrier, as Section
 13.3.3 requires. The band is traced apart from the programme's groove, so a

@@ -19,7 +19,7 @@ use record_groove::{
 pub mod export;
 pub mod metadata_groove;
 
-use record_cut::descriptor::{paint_metadata_bytes_as_grayscale, RecordDescriptorInput};
+use record_cut::descriptor::RecordDescriptorInput;
 use record_descriptor::{
     RecordDescriptor, SignedReleaseReference, ToneOrdering, ToneSpanDescriptor,
     SIGNED_RELEASE_REFERENCE_HASH_LENGTH, SIGNED_RELEASE_REFERENCE_VERSION,
@@ -27,7 +27,9 @@ use record_descriptor::{
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
-use metadata_groove::{metadata_fade_pixel_count, paint_unused_metadata_groove};
+use metadata_groove::{
+    paint_empty_groove_band, paint_groove_band_with_bytes, GrooveBandStyle, GrooveBandTone,
+};
 
 pub const RECORD_WIDTH: usize = 576;
 pub const RECORD_HEIGHT: usize = 576;
@@ -1952,37 +1954,7 @@ fn run_out_tone(render_options: &RenderOptions) -> Option<[u8; 3]> {
     }
 }
 
-/// Paint a band in the record's own colour: each pixel in the tone of the
-/// pocket it passes through, off the same wheel the programme is cut with.
-///
-/// `tone` overrides the wheel with one colour for the whole band. Without a
-/// wheel and without a tone there is no colour to cut in, and the band keeps
-/// the grey dither.
-///
-/// Flat and opaque, as the programme's own pixels are.
-fn paint_toned_groove(
-    data: &mut [u8],
-    indices: &[usize],
-    tone: Option<[u8; 3]>,
-    salt: usize,
-) {
-    let Some(base) = tone else {
-        paint_unused_metadata_groove(data, indices, 0, salt, 0);
-        return;
-    };
-
-    for &pixel_index in indices {
-        let Some(rgba_index) = pixel_index.checked_mul(4) else {
-            continue;
-        };
-        if rgba_index + 3 >= data.len() {
-            continue;
-        }
-        data[rgba_index..rgba_index + 3].copy_from_slice(&base);
-        data[rgba_index + 3] = 255;
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn paint_descriptor_spiral(
     data: &mut [u8],
     width: usize,
@@ -1990,19 +1962,20 @@ fn paint_descriptor_spiral(
     record_profile: &str,
     main_b_value: f64,
     descriptor: &RecordDescriptorInput,
-    trailer: Option<(&[usize], &record_descriptor::TrailerTone)>,
+    lead_in_tone: GrooveBandTone<'_>,
+    trailer_indices: &[usize],
+    trailer_tone: GrooveBandTone<'_>,
 ) -> Result<RecordDescriptor> {
     let lead_in_indices = build_lead_in_spiral_indices(width, height, record_profile)?;
 
-    // A reader reads the grey lead-in before it knows anything about the
-    // record, and the trailer's toning is one of the things it learns there.
-    // So the lead-in fills first and the trailer takes the rest. The split
-    // falls on a byte, so each band packs its own bits.
+    // Both the lead-in and the trailer use self-bootstrapping 6-bit 2-2-2
+    // RGB-LSB coding, so the lead-in fills first and the trailer takes any
+    // spill on a byte boundary while both bands paint continuously in the
+    // record's own tone + subtle vinyl contrast + causal blue-noise dither.
     let lead_in_capacity =
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
-    let trailer_capacity = trailer.map_or(0, |(indices, tone)| {
-        record_descriptor::band_byte_capacity(indices.len(), tone)
-    });
+    let trailer_capacity =
+        record_descriptor::metadata_byte_capacity_for_pixel_count(trailer_indices.len());
 
     let descriptor_bytes = record_cut::descriptor::encode_record_descriptor_stream(
         main_b_value,
@@ -2011,33 +1984,27 @@ fn paint_descriptor_spiral(
     )?;
 
     let head = descriptor_bytes.len().min(lead_in_capacity);
-    let written_pixels =
-        paint_metadata_bytes_as_grayscale(data, &lead_in_indices, &descriptor_bytes[..head]);
+    paint_groove_band_with_bytes(
+        data,
+        width,
+        height,
+        &lead_in_indices,
+        &descriptor_bytes[..head],
+        lead_in_tone,
+        GrooveBandStyle::LeadIn,
+        17,
+    );
 
-    let fade_pixels = metadata_fade_pixel_count(lead_in_indices.len(), LEAD_IN_TURNS);
-
-    paint_unused_metadata_groove(data, &lead_in_indices, written_pixels, 17, fade_pixels);
-
-    if head < descriptor_bytes.len() {
-        let Some((indices, tone)) = trailer else {
-            bail!("the descriptor overran the lead-in and this record has no trailer to hold it");
-        };
-        let head_bytes = &descriptor_bytes[..head];
-        if record_descriptor::run_out_tone_from_partial_stream(head_bytes).is_none() {
-            bail!(
-                "the descriptor spills into the trailer, and the trailer's tone does not fit in \
-                 the lead-in"
-            );
-        }
-        record_cut::descriptor::paint_band_bytes_as_toned(
-            data,
-            width,
-            height,
-            indices,
-            &descriptor_bytes[head..],
-            tone,
-        )?;
-    }
+    paint_groove_band_with_bytes(
+        data,
+        width,
+        height,
+        trailer_indices,
+        &descriptor_bytes[head..],
+        trailer_tone,
+        GrooveBandStyle::RunOut,
+        31,
+    );
 
     record_descriptor::decode_record_descriptor_bytes(&descriptor_bytes)
 }
@@ -2209,26 +2176,30 @@ fn render_track_scanline_onto_transparent_spiral(
         .first()
         .zip(silent_groove_indices.last())
         .map(|(first, last)| (*first, *last));
-    // The silent groove is the groove the head kept cutting, so it takes the tone
-    // the groove above it was cut in: the wheel pocket by pocket, or the
-    // span's own base where the record carries no wheel.
+    // The silent groove is the groove the head kept cutting, so it takes the
+    // continuous tone field (or single tone) of the programme above it with
+    // matching causal blue-noise dither so empty carrier pixels look natural.
     let single_tone = if tone_field.is_some() {
         None
     } else {
         descriptor_input.tone_spans.first().map(|span| span.base)
     };
-    if let Some((_, field)) = tone_field {
-        for &pixel_index in &silent_groove_indices {
-            let bg = field.sample_bg(pixel_index % width, pixel_index / width, width, height);
-            let at = pixel_index * 4;
-            data[at] = bg[0] as u8;
-            data[at + 1] = bg[1] as u8;
-            data[at + 2] = bg[2] as u8;
-            data[at + 3] = 255;
-        }
+    let programme_band_tone = if let Some((_, field)) = tone_field {
+        GrooveBandTone::Field(field)
+    } else if let Some(tone) = single_tone {
+        GrooveBandTone::Solid(tone)
     } else {
-        paint_toned_groove(&mut data, &silent_groove_indices, single_tone, 53);
-    }
+        GrooveBandTone::Untoned
+    };
+    paint_empty_groove_band(
+        &mut data,
+        width,
+        height,
+        &silent_groove_indices,
+        programme_band_tone,
+        GrooveBandStyle::SilentGroove,
+        53,
+    );
 
     // What the cut left standing between the programme and the descriptor's
     // inner band, declared so that something other than this renderer can
@@ -2369,11 +2340,12 @@ fn render_track_scanline_onto_transparent_spiral(
     let mut descriptor_input = descriptor_input.clone();
     descriptor_input.silent_groove = silent_groove_extent;
 
-    // The trailer is matte when the caller names a tone for it, and it takes
-    // the wheel of the record otherwise. In both cases it carries at the rate
-    // of the clock, and the descriptor writes into it after the lead-in fills.
-    // Paint it first, so the part that the header leaves keeps the colour of
-    // the band.
+    // The trailer (run-out + locked groove) takes the caller's explicit
+    // `runOutToneColor` override if given, otherwise follows the continuous
+    // `tone_field` around the label (or `toned-v1` single tone / neutral grey
+    // on untoned records) with subtle vinyl contrast and causal blue-noise
+    // dither. Both lead-in and trailer use self-bootstrapping 2-2-2 RGB-LSB
+    // coding for any BRD1 descriptor bytes.
     let trailer_indices = build_run_out_spiral_indices(
         width,
         height,
@@ -2383,18 +2355,14 @@ fn render_track_scanline_onto_transparent_spiral(
         Some(cut_inner_radius),
         descriptor_input.spiral_clockwise,
     )?;
-    let trailer_tone = trailer_tone
+    let trailer_band_tone = match trailer_tone {
+        Some(explicit) => GrooveBandTone::Solid(explicit),
+        None => programme_band_tone,
+    };
+    let declared_run_out_tone = trailer_tone
         .or(single_tone)
         .or_else(|| tone_field.map(|(_, field)| field.mean_color()));
-    // The tone that the band is cut in, which the descriptor reports to a
-    // reader. It is the colour of the caller when the caller gives one, and the
-    // single tone of the record otherwise.
-    descriptor_input.run_out_tone = trailer_tone;
-    paint_toned_groove(&mut data, &trailer_indices, trailer_tone, 31);
-    let trailer_clock = match trailer_tone {
-        Some(tone) => Some(record_descriptor::trailer_clock(tone)?),
-        None => None,
-    };
+    descriptor_input.run_out_tone = declared_run_out_tone;
 
     let descriptor = paint_descriptor_spiral(
         &mut data,
@@ -2403,9 +2371,9 @@ fn render_track_scanline_onto_transparent_spiral(
         record_profile,
         b_value,
         &descriptor_input,
-        trailer_clock
-            .as_ref()
-            .map(|tone| (trailer_indices.as_slice(), tone)),
+        programme_band_tone,
+        &trailer_indices,
+        trailer_band_tone,
     )?;
 
     bridge_lead_in_to_programme(
@@ -2430,18 +2398,15 @@ fn render_track_scanline_onto_transparent_spiral(
             target,
             cut_inner_radius,
         );
-        if let Some((_, field)) = tone_field {
-            for &pixel_index in &bridge {
-                let bg = field.sample_bg(pixel_index % width, pixel_index / width, width, height);
-                let at = pixel_index * 4;
-                data[at] = bg[0] as u8;
-                data[at + 1] = bg[1] as u8;
-                data[at + 2] = bg[2] as u8;
-                data[at + 3] = 255;
-            }
-        } else {
-            paint_toned_groove(&mut data, &bridge, single_tone, 53);
-        }
+        paint_empty_groove_band(
+            &mut data,
+            width,
+            height,
+            &bridge,
+            programme_band_tone,
+            GrooveBandStyle::SilentGroove,
+            59,
+        );
     }
 
     let pixels_remaining =
@@ -3528,6 +3493,7 @@ mod tests {
                     &SpiralFamily::Archimedean,
                     profile,
                     1.0,
+                    true,
                 )
                 .unwrap();
                 assert_eq!(
@@ -4882,11 +4848,12 @@ mod tests {
 
     /// The bands below the programme are grooves on a picture record, so
     /// they carry the picture's colours: the silent groove in the wheel's own
-    /// pockets, the trailer in the one matte tone it was cut with. The
-    /// lead-in stays grey, because a reader has to read it before it knows
-    /// any of this.
+    /// All three non-programme groove bands — lead-in, silent groove, and
+    /// run-out trailer — are cut in colour with causal blue-noise dither on a
+    /// toned-v3 record, while an explicit `runOutToneColor` overrides the
+    /// trailer's base colour.
     #[test]
-    fn the_silent_groove_and_the_trailer_are_cut_in_colour() {
+    fn the_lead_in_silent_groove_and_trailer_are_cut_in_colour() {
         let mut rgb = Vec::with_capacity(32 * 32 * 3);
         for y in 0..32u8 {
             for x in 0..32u8 {
@@ -4904,8 +4871,6 @@ mod tests {
             "runOutToneColor": "#7A4B2A",
         })
         .to_string();
-        // Short enough that the cut stops well up the side and leaves both
-        // bands room to be looked at.
         let output = render_payload_codes_to_png(
             &codec_bytes(64, 40_000),
             "rgb",
@@ -4922,7 +4887,11 @@ mod tests {
             let at = index * 4;
             [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
         };
-        let is_grey = |pixel: [u8; 4]| pixel[0] == pixel[1] && pixel[1] == pixel[2];
+        let is_near_grey = |pixel: [u8; 4]| {
+            let max = pixel[0].max(pixel[1]).max(pixel[2]);
+            let min = pixel[0].min(pixel[1]).min(pixel[2]);
+            max - min <= 6
+        };
 
         let cut = i32::from(output.payload.cut_inner_radius);
         let trailer = record_core::build_run_out_spiral_indices(
@@ -4937,17 +4906,24 @@ mod tests {
         .unwrap();
         assert!(!trailer.is_empty(), "the record has no trailer to look at");
         let matte = [0x7A, 0x4B, 0x2A];
+        let accented_matte = metadata_groove::accent_vinyl_groove(matte);
+        let mut trailer_distinct = std::collections::HashSet::new();
         for &index in &trailer {
             let pixel = read(index);
-            assert_eq!(
-                [pixel[0], pixel[1], pixel[2]],
-                matte,
-                "a trailer pixel is not the tone the trailer was cut in"
-            );
+            assert_eq!(pixel[3], 255);
+            trailer_distinct.insert([pixel[0], pixel[1], pixel[2]]);
+            for ch in 0..3 {
+                assert!(
+                    (i32::from(pixel[ch]) - i32::from(accented_matte[ch])).abs() <= 48,
+                    "trailer channel {ch} drifted too far from accented matte tone"
+                );
+            }
         }
+        assert!(
+            trailer_distinct.len() > 16,
+            "empty trailer carrier should carry natural blue-noise dither, not flat colour"
+        );
 
-        // The silent groove takes the wheel, so it is not one colour — but no part
-        // of it is the grey ladder either.
         let silent_groove = build_silent_groove_spiral_indices(
             RECORD_WIDTH,
             RECORD_HEIGHT,
@@ -4964,7 +4940,7 @@ mod tests {
         );
         let toned = silent_groove
             .iter()
-            .filter(|&&index| !is_grey(read(index)))
+            .filter(|&&index| !is_near_grey(read(index)))
             .count();
         assert!(
             toned * 10 > silent_groove.len() * 9,
@@ -4972,13 +4948,19 @@ mod tests {
             silent_groove.len()
         );
 
-        // And the bootstrap band is untouched.
+        // Lead-in is now continuously toned with 2-2-2 RGB-LSB coding (not flat mid-grey).
         let lead_in = build_lead_in_spiral_indices(RECORD_WIDTH, RECORD_HEIGHT, "lp").unwrap();
+        let lead_in_toned = lead_in
+            .iter()
+            .filter(|&&index| !is_near_grey(read(index)))
+            .count();
+        assert!(
+            lead_in_toned * 10 > lead_in.len() * 8,
+            "only {lead_in_toned} of {} lead-in pixels carry artwork colour",
+            lead_in.len()
+        );
         for &index in &lead_in {
-            assert!(
-                is_grey(read(index)),
-                "a lead-in pixel is not grey, and the descriptor is read before anything is known"
-            );
+            assert_eq!(read(index)[3], 255, "lead-in pixels must be opaque");
         }
 
         assert_eq!(
@@ -4989,9 +4971,9 @@ mod tests {
     }
 
     /// The trailer is still a carrier. When the header outgrows the lead-in
-    /// the rest goes into the coarse rings — in a palette around the tone
-    /// they are cut in, so the band still reads as one matte ring — and it
-    /// comes back byte for byte.
+    /// the rest goes into the coarse rings using the same self-bootstrapping
+    /// 2-2-2 RGB-LSB coding around the band's visual tone, and comes back byte
+    /// for byte.
     #[test]
     fn a_header_too_big_for_the_lead_in_goes_into_the_trailer() {
         // Three creator fields at their own limit: 3 000 bytes against the
@@ -5026,9 +5008,6 @@ mod tests {
             "the header did not survive the cut"
         );
 
-        // And off the record itself, which is the only proof that matters:
-        // the reader has to find the tone in the lead-in, build the palette
-        // and walk the rings.
         let (_, read_back) =
             record_decode::decode_record_descriptor_bytes_from_png(&output.png_bytes, Some("lp"))
                 .unwrap();
@@ -5038,8 +5017,7 @@ mod tests {
         assert_eq!(descriptor.canonical_url.as_deref(), Some(long.as_str()));
         assert_eq!(descriptor.run_out_tone, Some([0x7A, 0x4B, 0x2A]));
 
-        // The written part of the band is still the band's own colour: an
-        // iso-luma palette varies the colour and never the light.
+        // Written trailer pixels stay close to the band's accented tone.
         let rgba = record_decode::load_record_rgba(&output.png_bytes)
             .unwrap()
             .2;
@@ -5053,27 +5031,16 @@ mod tests {
             output.descriptor.spiral_clockwise,
         )
         .unwrap();
-        let tone = record_descriptor::trailer_clock([0x7A, 0x4B, 0x2A]).unwrap();
-        let palette = record_groove::TonedPalette::from_config(record_groove::TonedConfig {
-            base: tone.base,
-            luma_tolerance: tone.luma_tolerance,
-            bits_per_pixel: tone.bits_per_pixel,
-            ordering: record_groove::ToneOrdering::default(),
-        })
-        .unwrap();
-        let matte_luma = record_groove::luma_rec709(&[0x7Au8, 0x4B, 0x2A, 255], 0);
-        let window = f64::from(tone.luma_tolerance) + 1.0;
+        let accented = metadata_groove::accent_vinyl_groove([0x7A, 0x4B, 0x2A]);
         for &index in trailer.iter().take(400) {
             let at = index * 4;
-            let colour = [rgba[at], rgba[at + 1], rgba[at + 2]];
-            assert!(
-                palette.index_of(colour).is_some(),
-                "a trailer pixel is not in the band's own palette"
-            );
-            assert!(
-                (record_groove::luma_rec709(&rgba, index) - matte_luma).abs() <= window,
-                "a written trailer pixel changed the band's light, not just its colour"
-            );
+            assert_eq!(rgba[at + 3], 255);
+            for ch in 0..3 {
+                assert!(
+                    (i32::from(rgba[at + ch]) - i32::from(accented[ch])).abs() <= 48,
+                    "written trailer pixel drifted too far from its toned base"
+                );
+            }
         }
     }
 
@@ -5561,10 +5528,11 @@ mod tests {
         }
     }
 
-    /// The descriptor bands are mid-grey on a pressed record, not just in the
-    /// constants. The lead-in is a ring a person sees.
+    /// Untoned golden records paint their lead-in around neutral mid-grey
+    /// (with only the ±2 per-channel LSB modulation of 2-2-2 coding and subtle
+    /// blue-noise dither).
     #[test]
-    fn the_descriptor_band_of_a_pressed_record_is_mid_grey() {
+    fn the_descriptor_band_of_an_untoned_record_is_neutral_mid_grey() {
         for golden in GOLDENS {
             let png = fixture_bytes(golden.id, golden.record_png_name);
             let image = image::load_from_memory(&png)
@@ -5593,16 +5561,15 @@ mod tests {
                 if a == 0 {
                     continue;
                 }
+                let spread = r.max(g).max(b) - r.min(g).min(b);
                 assert!(
-                    r == g && g == b,
-                    "{} lead-in pixel is not grey",
+                    spread <= 6,
+                    "{} untoned lead-in pixel ({r},{g},{b}) has colour cast (spread {spread})",
                     golden.profile
                 );
                 assert!(
-                    (record_descriptor::METADATA_GRAYSCALE_BASE
-                        ..=record_descriptor::METADATA_GRAYSCALE_TOP)
-                        .contains(&r),
-                    "{} lead-in pixel {r} is outside the mid-grey band",
+                    (80..=176).contains(&r),
+                    "{} untoned lead-in pixel {r} is outside the mid-grey band",
                     golden.profile
                 );
             }

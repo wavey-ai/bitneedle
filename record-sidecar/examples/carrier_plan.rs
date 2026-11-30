@@ -37,8 +37,9 @@ fn main() -> Result<()> {
             let (kind, units, per, capacity) = match run {
                 SidecarRun::Groove { indices, encoding, .. } => {
                     let bits = match encoding {
-                        GrooveEncoding::Grey => 6,
-                        GrooveEncoding::Toned(clock) => clock.bits_per_pixel as usize,
+                        GrooveEncoding::RgbLsb2 => {
+                            record_descriptor::METADATA_BITS_PER_PIXEL as usize
+                        }
                     };
                     ("groove", indices.len(), bits, encoding.byte_capacity(indices.len()))
                 }

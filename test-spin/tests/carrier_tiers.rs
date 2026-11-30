@@ -223,7 +223,7 @@ fn filling_the_carriers_leaves_the_descriptor_readable() {
     )
     .expect("the groove carriers hold their own capacity");
 
-    let reread = record_descriptor::metadata_bytes_from_grayscale_rgba(
+    let reread = record_descriptor::metadata_bytes_from_rgba(
         &pressed.rgba,
         &record_core::build_lead_in_spiral_indices(
             pressed.width,

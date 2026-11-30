@@ -2452,28 +2452,28 @@ fn sidecar_pixel_in_carrier_regions(
 }
 
 /// How a run of groove pixels carries bytes.
-#[derive(Debug, Clone)]
+///
+/// All groove carrier bands (lead-in, silent groove, and run-out trailer) use
+/// self-bootstrapping 6-bit 2-2-2 RGB-LSB coding, preserving each pixel's
+/// visual colour to within ±2 per channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrooveEncoding {
-    /// The metadata grey ladder of the lead-in, six bits to a pixel.
-    Grey,
-    /// An iso-luma palette around a single trailer tone.
-    Toned(record_descriptor::TrailerTone),
+    /// Six bits per pixel in the bottom two bits of R, G, and B.
+    RgbLsb2,
 }
 
 impl GrooveEncoding {
     /// How many bytes `pixels` pixels hold.
     pub fn byte_capacity(&self, pixels: usize) -> usize {
         match self {
-            Self::Grey => record_descriptor::metadata_byte_capacity_for_pixel_count(pixels),
-            Self::Toned(clock) => record_descriptor::band_byte_capacity(pixels, clock),
+            Self::RgbLsb2 => record_descriptor::metadata_byte_capacity_for_pixel_count(pixels),
         }
     }
 
     /// How many pixels `bytes` bytes take.
     pub fn pixel_count(&self, bytes: usize) -> usize {
         match self {
-            Self::Grey => record_descriptor::metadata_pixel_count_for_byte_length(bytes),
-            Self::Toned(clock) => clock.pixel_count(bytes),
+            Self::RgbLsb2 => record_descriptor::metadata_pixel_count_for_byte_length(bytes),
         }
     }
 }
@@ -2502,16 +2502,6 @@ impl SidecarRun {
     }
 }
 
-/// The trailer tone a record's toned bands are read with.
-fn band_clock_for_descriptor(
-    run_out_tone: Option<[u8; 3]>,
-) -> Result<Option<record_descriptor::TrailerTone>> {
-    match run_out_tone {
-        Some(tone) => Ok(Some(record_descriptor::trailer_clock(tone)?)),
-        None => Ok(None),
-    }
-}
-
 /// The carriers a record offers, in fill order, with the bytes the descriptor
 /// already holds taken off the front of each groove band.
 ///
@@ -2531,7 +2521,6 @@ pub fn build_sidecar_plan(
 ) -> Result<Vec<SidecarRun>> {
     let record_profile = descriptor.record_profile.as_str();
     let cut_inner_radius = sidecar_cut_inner_radius(descriptor);
-    let clock = band_clock_for_descriptor(descriptor.run_out_tone)?;
 
     let lead_in_indices =
         record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
@@ -2553,16 +2542,14 @@ pub fn build_sidecar_plan(
                     runs.push(SidecarRun::Groove {
                         carrier,
                         indices: lead_in_indices[used..].to_vec(),
-                        encoding: GrooveEncoding::Grey,
+                        encoding: GrooveEncoding::RgbLsb2,
                     });
                 }
             }
             SidecarCarrier::SilentGroove => {
-                // The silent groove carries no programme and no descriptor, so the
-                // whole band is free. A record with no tone offers no band.
-                let Some(clock) = clock.as_ref() else {
-                    continue;
-                };
+                // The silent groove carries no programme and no descriptor, so
+                // the whole band is free whenever the cut stopped short of the
+                // run-out.
                 let Some(radius) = cut_inner_radius else {
                     continue;
                 };
@@ -2580,14 +2567,11 @@ pub fn build_sidecar_plan(
                     runs.push(SidecarRun::Groove {
                         carrier,
                         indices,
-                        encoding: GrooveEncoding::Toned(clock.clone()),
+                        encoding: GrooveEncoding::RgbLsb2,
                     });
                 }
             }
             SidecarCarrier::Trailer => {
-                let Some(clock) = clock.as_ref() else {
-                    continue;
-                };
                 let indices = record_core::build_run_out_spiral_indices_at(
                     width,
                     height,
@@ -2601,12 +2585,12 @@ pub fn build_sidecar_plan(
                 // What the descriptor spilled past the lead-in sits at the
                 // front of this band.
                 let spill = descriptor_byte_length.saturating_sub(lead_in_capacity);
-                let used = clock.pixel_count(spill);
+                let used = record_descriptor::metadata_pixel_count_for_byte_length(spill);
                 if used < indices.len() {
                     runs.push(SidecarRun::Groove {
                         carrier,
                         indices: indices[used..].to_vec(),
-                        encoding: GrooveEncoding::Toned(clock.clone()),
+                        encoding: GrooveEncoding::RgbLsb2,
                     });
                 }
             }
@@ -2702,8 +2686,8 @@ fn sidecar_plan_split(
 /// groove write never moves a pair that a steg run is about to read.
 pub fn paint_sidecar_bytes_into_plan(
     data: &mut [u8],
-    width: usize,
-    height: usize,
+    _width: usize,
+    _height: usize,
     plan: &[SidecarRun],
     scheme: &str,
     bytes: &[u8],
@@ -2718,13 +2702,8 @@ pub fn paint_sidecar_bytes_into_plan(
             SidecarRun::Groove {
                 indices, encoding, ..
             } => match encoding {
-                GrooveEncoding::Grey => {
-                    record_cut::descriptor::paint_metadata_bytes_as_grayscale(data, indices, slice);
-                }
-                GrooveEncoding::Toned(clock) => {
-                    record_cut::descriptor::paint_band_bytes_as_toned(
-                        data, width, height, indices, slice, clock,
-                    )?;
+                GrooveEncoding::RgbLsb2 => {
+                    record_cut::descriptor::paint_metadata_bytes_in_place(data, indices, slice);
                 }
             },
             SidecarRun::Steg { pairs, .. } => {
@@ -2738,8 +2717,8 @@ pub fn paint_sidecar_bytes_into_plan(
 /// Reads `byte_length` bytes back from a plan, in fill order.
 pub fn read_sidecar_bytes_from_plan(
     rgba: &[u8],
-    width: usize,
-    height: usize,
+    _width: usize,
+    _height: usize,
     plan: &[SidecarRun],
     scheme: &str,
     byte_length: usize,
@@ -2755,14 +2734,9 @@ pub fn read_sidecar_bytes_from_plan(
             SidecarRun::Groove {
                 indices, encoding, ..
             } => match encoding {
-                GrooveEncoding::Grey => {
-                    out.extend_from_slice(&record_descriptor::metadata_bytes_from_grayscale_rgba(
+                GrooveEncoding::RgbLsb2 => {
+                    out.extend_from_slice(&record_descriptor::metadata_bytes_from_rgba(
                         rgba, indices, take, label,
-                    )?)
-                }
-                GrooveEncoding::Toned(clock) => {
-                    out.extend_from_slice(&record_descriptor::band_bytes_from_toned_rgba(
-                        rgba, width, height, indices, clock, take, label,
                     )?)
                 }
             },
@@ -3226,27 +3200,23 @@ fn encoded_descriptor_bytes(
         record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
     let lead_in_capacity =
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
-    let trailer_capacity = match band_clock_for_descriptor(descriptor.run_out_tone)? {
-            Some(clock) => {
-                let indices = record_core::build_run_out_spiral_indices_at(
-                    width,
-                    height,
-                    main_b_value,
-                    &descriptor.spiral_family,
-                    record_profile,
-                    match descriptor.cut_inner_radius {
-                        0 => None,
-                        radius => Some(i32::from(radius)),
-                    },
-                    descriptor.spiral_clockwise,
-                    descriptor
-                        .lead_out_geometry_revision
-                        .unwrap_or(record_descriptor::LEAD_OUT_GEOMETRY_REVISION),
-                )?;
-                record_descriptor::band_byte_capacity(indices.len(), &clock)
-            }
-            None => 0,
-        };
+    let trailer_indices = record_core::build_run_out_spiral_indices_at(
+        width,
+        height,
+        main_b_value,
+        &descriptor.spiral_family,
+        record_profile,
+        match descriptor.cut_inner_radius {
+            0 => None,
+            radius => Some(i32::from(radius)),
+        },
+        descriptor.spiral_clockwise,
+        descriptor
+            .lead_out_geometry_revision
+            .unwrap_or(record_descriptor::LEAD_OUT_GEOMETRY_REVISION),
+    )?;
+    let trailer_capacity =
+        record_descriptor::metadata_byte_capacity_for_pixel_count(trailer_indices.len());
     record_cut::descriptor::encode_record_descriptor_stream(
         main_b_value,
         descriptor,
@@ -3263,63 +3233,46 @@ fn paint_descriptor_spiral(
     descriptor: &record_cut::descriptor::RecordDescriptorInput,
 ) -> Result<record_descriptor::RecordDescriptor> {
     // The same two bands the press writes, in the same order, so a descriptor
-    // rewritten onto a record lands where its reader looks for it.
+    // rewritten onto a record lands where its reader looks for it while
+    // preserving each pixel's painted artwork tone and dither.
     let lead_in_indices =
         record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
-    let trailer_clock = band_clock_for_descriptor(descriptor.run_out_tone)?;
-    let trailer_indices = match trailer_clock.as_ref() {
-        Some(clock) => Some((
-            record_core::build_run_out_spiral_indices_at(
-                width,
-                height,
-                main_b_value,
-                &descriptor.spiral_family,
-                record_profile,
-                match descriptor.cut_inner_radius {
-                    0 => None,
-                    radius => Some(i32::from(radius)),
-                },
-                descriptor.spiral_clockwise,
-                descriptor
-                    .lead_out_geometry_revision
-                    .unwrap_or(record_descriptor::LEAD_OUT_GEOMETRY_REVISION),
-            )?,
-            clock,
-        )),
-        None => None,
-    };
+    let trailer_indices = record_core::build_run_out_spiral_indices_at(
+        width,
+        height,
+        main_b_value,
+        &descriptor.spiral_family,
+        record_profile,
+        match descriptor.cut_inner_radius {
+            0 => None,
+            radius => Some(i32::from(radius)),
+        },
+        descriptor.spiral_clockwise,
+        descriptor
+            .lead_out_geometry_revision
+            .unwrap_or(record_descriptor::LEAD_OUT_GEOMETRY_REVISION),
+    )?;
     let lead_in_capacity =
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
-    let trailer_capacity = trailer_indices.as_ref().map_or(0, |(indices, clock)| {
-        record_descriptor::band_byte_capacity(indices.len(), clock)
-    });
+    let trailer_capacity =
+        record_descriptor::metadata_byte_capacity_for_pixel_count(trailer_indices.len());
     let descriptor_bytes = record_cut::descriptor::encode_record_descriptor_stream(
         main_b_value,
         descriptor,
         lead_in_capacity + trailer_capacity,
     )?;
     let head = descriptor_bytes.len().min(lead_in_capacity);
-    record_cut::descriptor::paint_metadata_bytes_as_grayscale(
+    record_cut::descriptor::paint_metadata_bytes_in_place(
         data,
         &lead_in_indices,
         &descriptor_bytes[..head],
     );
     if head < descriptor_bytes.len() {
-        let Some((indices, clock)) = trailer_indices.as_ref() else {
-            bail!("the descriptor overran the lead-in and this record has no trailer to hold it");
-        };
-        record_descriptor::trailer_clock_from_stream_head(&descriptor_bytes[..head]).context(
-            "the descriptor spills into the trailer, and what the trailer is read with did \
-             not fit in the lead-in",
-        )?;
-        record_cut::descriptor::paint_band_bytes_as_toned(
+        record_cut::descriptor::paint_metadata_bytes_in_place(
             data,
-            width,
-            height,
-            indices,
+            &trailer_indices,
             &descriptor_bytes[head..],
-            clock,
-        )?;
+        );
     }
 
     record_descriptor::decode_record_descriptor_bytes(&descriptor_bytes)
