@@ -17,13 +17,14 @@ export class WasmPayloadDecodeResult {
     metadataJson(): string;
     payloadBytes(): Uint8Array;
     /**
-     * JSON array of `{afterByteOffset, sampleCount}` spans describing where,
-     * in `payloadBytes`, GAP-container silence belongs. `payloadBytes` itself
-     * excludes GAP entries entirely (they carry no real codec data — see
-     * `PAYLOAD_CONTAINER_GAP`), so the EnCodec decoder never sees them; the
-     * player splices `sampleCount` zero-filled PCM samples after decoding
-     * the byte at `afterByteOffset` instead. Empty array (`"[]"`) when the
-     * record has no GAP entries (the common case).
+     * JSON array of `{afterByteOffset, sampleCount}` spans. Each span states
+     * where GAP-container silence belongs in `payloadBytes`. `payloadBytes`
+     * holds the codec entries alone, because a GAP entry carries a GAP1
+     * payload rather than codec data. See `PAYLOAD_CONTAINER_GAP`. The EnCodec
+     * decoder therefore reads codec entries alone, and the player splices
+     * `sampleCount` zero-filled PCM samples after it decodes the byte at
+     * `afterByteOffset`. A record with no GAP entries gives an empty array,
+     * `"[]"`, which is the common case.
      */
     silenceMapJson(): string;
 }
@@ -128,6 +129,7 @@ export interface InitOutput {
     readonly extractBitneedlePackageSection: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly extractLabelThumbnail: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly inferRecordProfileFromPng: (a: number, b: number) => [number, number, number, number];
+    readonly initPanicHook: () => void;
     readonly inspectBitneedlePackageJson: (a: number, b: number) => [number, number, number, number];
     readonly programmeMapFromChunkStreamJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly recordDescriptorMagic: () => [number, number];
@@ -141,7 +143,6 @@ export interface InitOutput {
     readonly wasmpayloaddecoderesult_metadataJson: (a: number) => [number, number];
     readonly wasmpayloaddecoderesult_payloadBytes: (a: number) => [number, number];
     readonly wasmpayloaddecoderesult_silenceMapJson: (a: number) => [number, number];
-    readonly initPanicHook: () => void;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

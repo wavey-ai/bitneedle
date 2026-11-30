@@ -95,13 +95,14 @@ export class WasmPayloadDecodeResult {
         return v1;
     }
     /**
-     * JSON array of `{afterByteOffset, sampleCount}` spans describing where,
-     * in `payloadBytes`, GAP-container silence belongs. `payloadBytes` itself
-     * excludes GAP entries entirely (they carry no real codec data — see
-     * `PAYLOAD_CONTAINER_GAP`), so the EnCodec decoder never sees them; the
-     * player splices `sampleCount` zero-filled PCM samples after decoding
-     * the byte at `afterByteOffset` instead. Empty array (`"[]"`) when the
-     * record has no GAP entries (the common case).
+     * JSON array of `{afterByteOffset, sampleCount}` spans. Each span states
+     * where GAP-container silence belongs in `payloadBytes`. `payloadBytes`
+     * holds the codec entries alone, because a GAP entry carries a GAP1
+     * payload rather than codec data. See `PAYLOAD_CONTAINER_GAP`. The EnCodec
+     * decoder therefore reads codec entries alone, and the player splices
+     * `sampleCount` zero-filled PCM samples after it decodes the byte at
+     * `afterByteOffset`. A record with no GAP entries gives an empty array,
+     * `"[]"`, which is the common case.
      * @returns {string}
      */
     silenceMapJson() {
@@ -774,10 +775,10 @@ export function validateSidecarContainer(bts1) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg___wbindgen_throw_ea4887a5f8f9a9db: function(arg0, arg1) {
+        __wbg___wbindgen_throw_5d9e815e6fdf150f: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_error_a6fa202b58aa1cd3: function(arg0, arg1) {
+        __wbg_error_757e9472f8410341: function(arg0, arg1) {
             let deferred0_0;
             let deferred0_1;
             try {
@@ -799,7 +800,7 @@ function __wbg_get_imports() {
             getDataViewMemory0().setInt32(arg0 + 4 * 1, len1, true);
             getDataViewMemory0().setInt32(arg0 + 4 * 0, ptr1, true);
         },
-        __wbindgen_cast_0000000000000001: function(arg0, arg1) {
+        __wbindgen_generic_0000000000000001: function(arg0, arg1) {
             // Cast intrinsic for `Ref(String) -> Externref`.
             const ret = getStringFromWasm0(arg0, arg1);
             return ret;
@@ -948,11 +949,15 @@ function __wbg_finalize_init(instance, module) {
 
 async function __wbg_load(module, imports) {
     if (typeof Response === 'function' && module instanceof Response) {
+        if (!module.ok) {
+            throw new Error(`failed to fetch Wasm: ${module.status} ${module.statusText} fetching '${module.url}'`);
+        }
+
         if (typeof WebAssembly.instantiateStreaming === 'function') {
             try {
                 return await WebAssembly.instantiateStreaming(module, imports);
             } catch (e) {
-                const validResponse = module.ok && expectedResponseType(module.type);
+                const validResponse = expectedResponseType(module.type);
 
                 if (validResponse && module.headers.get('Content-Type') !== 'application/wasm') {
                     console.warn("`WebAssembly.instantiateStreaming` failed because your server does not serve Wasm with `application/wasm` MIME type. Falling back to `WebAssembly.instantiate` which is slower. Original error:\n", e);
