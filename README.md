@@ -2,7 +2,7 @@
 
 Bitneedle stores audio inside a lossless `576 × 576` RGBA image shaped like a vinyl record. A decoder traces the groove pixels from the outer rim to the centre and recovers the audio stream from the image alone.
 
-Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA). Lossy image compression corrupts the pixel values and breaks decoding. The Rust crates include PNG helpers for convenience.
+Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
 <p align="center">
   <img src="docs/assets/nft-loriasha-gallery-records.jpg" alt="Lori Asha — Sugar Free — Bitcoin Editions gallery (nft.loriasha.xyz), eight 45 rpm singles rendered from Bitcoin Ordinals inscriptions (June–July 2024)" width="100%" />
