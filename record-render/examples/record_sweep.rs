@@ -1,7 +1,7 @@
 // Copyright © Wavey Inc
 // Licensed under the Wavey Artist Source Licence.
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
-// Commercial licensing: licence@yl.vin
+// Commercial licensing: label@yl.vin
 
 //! Sweep every profile from a very short programme to the longest that fits,
 //! render each cut, and write a browsable page of the results.

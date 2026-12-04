@@ -19,5 +19,5 @@ the external manifest to render its human-readable form beside that reference.
 
 This crate is source-available under the **Wavey Artist Source Licence**
 (`LICENSE`). Patent pending. All patent rights are reserved except as expressly
-granted by the licence. Commercial licensing: `licence@yl.vin`.
+granted by the licence. Commercial licensing: `label@yl.vin`.
 This crate is not open-source software.

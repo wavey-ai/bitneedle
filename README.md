@@ -167,7 +167,7 @@ An artist (via EIP-191 wallet signature or account-based creator authorisation),
 
 This repository is **source-available, not open-source**, under the **Wavey Artist Source Licence** ([`LICENSE`](LICENSE) / [`LICENSE-ARTIST`](LICENSE-ARTIST)).
 
-* **Wavey Artist Source Licence** ([`LICENSE`](LICENSE)) applies to every Bitneedle Rust and WebAssembly crate in this workspace. Qualifying Artists and Artist Entities may use these crates free of charge to create, play, distribute, and sell their own records. Record labels, platforms, technology providers, and other commercial users require a separate written licence (`licence@yl.vin`; see Section 15 of `LICENSE`).
+* **Wavey Artist Source Licence** ([`LICENSE`](LICENSE)) applies to every Bitneedle Rust and WebAssembly crate in this workspace. Qualifying Artists and Artist Entities may use these crates free of charge to create, play, distribute, and sell their own records. Record labels, platforms, technology providers, and other commercial users require a separate written licence (`label@yl.vin`; see Section 15 of `LICENSE`).
 * **CC0-1.0** applies only to `bitneedle-id` (typed ULID prefixes) and the specification text in `bitneedle-format/`. CC0 grants no patent rights.
 
 All patent rights remain reserved except for the limited Artist permission in Section 3 of `LICENSE` and the limited non-commercial preservation pledge in [`PATENTS.md`](PATENTS.md). No Apache-2.0 or other open-source patent licence is granted for any `toned-v3` or Bitneedle technology in this repository.

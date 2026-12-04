@@ -1,6 +1,6 @@
 # Tone field (`toned-v3`)
 
-> **Licence & Patent Notice:** All `toned-v3` and `2-2-2` RGB-LSB code, tooling, and documentation across this workspace are **patent pending** and licensed under the **Wavey Artist Source Licence** (`LICENSE` / `LICENSE-ARTIST`). They are **not** open-source software and carry **no** Apache-2.0 or other open-source patent licence. Commercial licensing: `licence@yl.vin`.
+> **Licence & Patent Notice:** All `toned-v3` and `2-2-2` RGB-LSB code, tooling, and documentation across this workspace are **patent pending** and licensed under the **Wavey Artist Source Licence** (`LICENSE` / `LICENSE-ARTIST`). They are **not** open-source software and carry **no** Apache-2.0 or other open-source patent licence. Commercial licensing: `label@yl.vin`.
 
 A **tone field** (`toned-v3`, payload encoding code `3`, BRD1 segment `42`) replaces the discrete radial/angular pockets and multi-megabyte iso-luma lookup tables of `toned-v2` with a continuous `N × N` (`1..=64`) RGB background map evaluated at every groove pixel by pure integer bilinear interpolation, O(1) equal-span RGB cube coding, and 100% lossless causal blue-noise error feedback.
 

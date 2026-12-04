@@ -1,7 +1,7 @@
 // Copyright © Wavey Inc
 // Licensed under the Wavey Artist Source Licence.
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
-// Commercial licensing: licence@yl.vin
+// Commercial licensing: label@yl.vin
 
 //! What a record costs in each format it can leave in, and the proof that
 //! leaving in one is not a change to the record.
