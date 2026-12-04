@@ -1,14 +1,87 @@
 # Bitneedle
 
-Bitneedle is the public reference implementation for Bitneedle picture records.
-A Bitneedle picture record is an image that contains recoverable audio data.
+**Playable picture records — where the image *is* the music.**
 
-## Record geometry
+Bitneedle is the public reference implementation for Bitneedle picture records: lossless `576 × 576` PNG images whose spiral vinyl groove carries compressed audio bytes directly in the pixels. There is no remote audio host, streaming URL, or server required to play a record — download the PNG, AirDrop it, or share a lossless copy, trace the groove from the outer rim to the centre, and decode the song back out.
 
-Every profile takes its dimensions from the RIAA standard. The three sizes have
-three outer diameters, and each size starts its recorded band at its own
-diameter. A 10 in and a 12 in share one inner recording diameter. All three
-sizes share one centre hole.
+<p align="center">
+  <img src="docs/assets/nft-loriasha-gallery-records.jpg" alt="Lori Asha — Sugar Free — Bitcoin Editions gallery (nft.loriasha.xyz), showing all eight 45 rpm singles rendered from Bitcoin Ordinals inscriptions (June–July 2024)" width="100%" />
+</p>
+<p align="center">
+  <em><strong>Lori Asha — Sugar Free — Bitcoin Editions</strong> (<a href="https://nft.loriasha.xyz/">nft.loriasha.xyz</a> · <a href="https://test.loriasha.xyz/concept/">concept notes</a> · <a href="https://test.loriasha.xyz/">jukebox</a>), rendered directly from the original June–July 2024 Bitcoin Ordinals inscriptions with sleeves pulled back to expose each single's RGB audio groove.</em>
+</p>
+
+---
+
+## Origin & History: *Sugar Free* on Bitcoin (June–July 2024)
+
+Bitneedle began in **summer 2024** as an effort to put a complete musical release permanently onto Bitcoin — not as cover art pointing to an off-chain MP3 that could go dark, but as **playable picture-record images** whose grooves literally contain the audio.
+
+Between **23 June and 15 July 2024**, UK artist **Lori Asha** released ***Sugar Free — Bitcoin Editions*** as **eight 45 rpm singles** modelled after a classic Beatles advance pressing — **the first full EP/album pressed acoustically onto Bitcoin as images**.
+
+Each single was compressed with a neural audio codec (EnCodec 48 kHz — roughly ten times tighter than MP3), packed three bytes per pixel into an RGB track-map PNG, and inscribed onto Bitcoin. A shared on-chain recursive runtime (CSS, label artwork layers, spiral plotter, sleeve animation, and BMP exporter) reassembles each `576 × 576` record directly in the browser from Bitcoin inscriptions alone — complete with block height, satoshi index, and inscription number printed around the label rim.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha — Westside (2024 Bitcoin Edition, native 576x576, block 849,187, inscription #71,847,905)" width="340" /><br />
+      <sub><strong>2024 Bitcoin Edition (native 576×576):</strong> <em>Westside</em> — first track inscribed on 23 June 2024 (block 849,187, #71,847,905; wrapper 2 July 2024, block 850,303).</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="goldenfiles/records/lori-asha-westside-single45-hq/lori-asha-westside-single45-hq.record.png" alt="Bitneedle draft-07 reference single45 record of Westside" width="340" /><br />
+      <sub><strong>Current reference format (<code>draft-07</code>):</strong> <em>Westside</em> cut as a self-describing <code>BRD1</code>/<code>BRS1</code> 7-inch <code>single45</code> with RIAA/IEC lead-in, programme, silent groove, run-out, and locked groove.</sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>View the 2024 Bitcoin Editions gallery in their original cut-out sleeves (click to expand)</summary>
+<p align="center">
+  <img src="docs/assets/nft-loriasha-gallery-sleeves.jpg" alt="Lori Asha — Sugar Free — Bitcoin Editions in their original interactive paper sleeves" width="100%" />
+</p>
+</details>
+
+### Release Timeline
+
+* **23 June 2024 (`19:18:41 UTC`, block `849,187`):** *Westside* (`#71,847,905`) lands on Bitcoin — the first audio track-map PNG confirmed on-chain, opening the release run.
+* **24–25 June 2024 (blocks `849,244`–`849,379`):** *There Is A Light* (`#71,858,041`), *Sugar Free* (`#71,865,362`), and *As It Seems* (`#71,867,558`) are pressed on-chain over two days.
+* **28–30 June 2024 (blocks `849,869`–`850,147`):** *Pray For Me* (`#72,040,280`) and the shared visual runtime layers (label signature AVIF, label overlay AVIF, CSS runtime) are inscribed.
+* **1–2 July 2024 (blocks `850,267`–`850,311`):** *I Want Her* (`#72,197,555`), *After Dark* (`#72,224,064`), the shared JavaScript spiral press/label/sleeve runtime, and the first seven self-assembling recursive HTML record wrappers (`#72,221,443`–`#72,226,250`) confirm on-chain.
+* **14–15 July 2024 (blocks `852,161`–`852,241`):** *1976* closes the eight-single run (track map `#72,540,718` on 14 July, wrapper `#72,563,648` on 15 July).
+* **June 2026 – present:** The open-source Rust and WebAssembly reference implementation (`wavey-ai/bitneedle`) formalises the standalone picture-record format (`BRD1` / `BRS1` / `BPK1`, now at [`draft-07`](bitneedle-format/draft-bitneedle-picture-record-format-07.txt)), physical RIAA/IEC vinyl geometry, continuous `toned-v3` picture-matched grooves, `2-2-2` RGB-LSB metadata carriers, cryptographic release attestation, and a canonical recursive Ordinals renderer ([`ordinals/README.md`](ordinals/README.md)).
+
+### On-Chain Record Log (*Sugar Free*, June–July 2024)
+
+| # | Track | Duration | Track-Map Inscription (UTC) | Block | Wrapper Inscription (UTC) | Block |
+|---:|---|---:|---|---:|---|---:|
+| 1 | **Westside** | 3:29 | `#71,847,905` · 2024-06-23 19:18:41 | 849,187 | `#72,221,443` · 2024-07-02 00:06:42 | 850,303 |
+| 2 | **There Is A Light** | 3:49 | `#71,858,041` · 2024-06-24 03:50:40 | 849,244 | `#72,222,084` · 2024-07-02 00:22:53 | 850,305 |
+| 3 | **Sugar Free** | 2:46 | `#71,865,362` · 2024-06-24 19:41:36 | 849,346 | `#72,222,092` · 2024-07-02 00:22:53 | 850,305 |
+| 4 | **As It Seems** | 2:53 | `#71,867,558` · 2024-06-25 01:09:54 | 849,379 | `#72,222,093` · 2024-07-02 00:22:53 | 850,305 |
+| 5 | **Pray For Me** | 4:07 | `#72,040,280` · 2024-06-29 21:41:09 | 850,019 | `#72,222,088` · 2024-07-02 00:22:53 | 850,305 |
+| 6 | **I Want Her** | 2:28 | `#72,197,555` · 2024-07-01 17:42:36 | 850,267 | `#72,222,083` · 2024-07-02 00:22:53 | 850,305 |
+| 7 | **After Dark** | 3:19 | `#72,224,064` · 2024-07-02 01:08:40 | 850,308 | `#72,226,250` · 2024-07-02 01:31:36 | 850,311 |
+| 8 | **1976** | 3:48 | `#72,540,718` · 2024-07-14 17:16:15 | 852,161 | `#72,563,648` · 2024-07-15 03:15:36 | 852,241 |
+
+Full inscription IDs, satoshi fees, and shared runtime assets are archived on the live [Concept Notes](https://test.loriasha.xyz/concept/) page and [Bitcoin Editions gallery](https://nft.loriasha.xyz/).
+
+---
+
+## How Bitneedle Works
+
+A Bitneedle picture record is a self-describing `576 × 576` RGBA PNG composed of three binary layers (optionally transported before rendering in a `BPK1` package):
+
+* **`BRD1` (Record Descriptor):** Geometry, spiral pitch (`b_value`), exact `BRS1` byte length, payload encoding mode, display metadata (title, artist, label, catalogue number, credits, URL), tone-field map, signed-release references, and optional sidecar pointer. Written across the **lead-in** and **run-out / locked-groove** bands using unified `2-2-2` RGB-LSB coding (6 bits/pixel).
+* **`BRS1` (Record Stream):** Compact binary container carrying CRC-protected audio chunks (EnCodec `ECDC`, `RAW`, `MOSSNANO`, or extensions), track tables, optional encryption, and signatures. Written along the main **programme** Archimedean spiral in direct 24-bit RGB (`rgb`) or picture-matched **`toned-v3`** continuous background tone field (adaptive `16–20` bits/pixel with O(1) integer bilinear interpolation and lossless causal blue-noise feedback — see [`bitneedle/docs/tone-field.md`](bitneedle/docs/tone-field.md)).
+* **`BSC1` (Sidecar, optional):** Steganographic extras (edition metadata, liner notes, re-authored labels) embedded in free carrier bands with its own replaceable attestation.
+
+See [`bitneedle-format/README.md`](bitneedle-format/README.md) for the visual format guide and [`bitneedle-format/draft-bitneedle-picture-record-format-07.txt`](bitneedle-format/draft-bitneedle-picture-record-format-07.txt) for the normative specification.
+
+---
+
+## Record Geometry
+
+Every profile takes its dimensions from the RIAA standard (with finishing-groove and run-out pitch limits from IEC 60098). The three physical sizes have three outer diameters, each starting its recorded band at its own diameter. A 10 in and a 12 in share one inner recording diameter.
 
 | | 7 in `single45` | 7 in `single45vintage` | 10 in `ten` | 12 in `lp` |
 | --- | --- | --- | --- | --- |
@@ -18,45 +91,13 @@ sizes share one centre hole.
 | Label diameter | 92.1 mm | **84.0 mm** | 100.0 mm | 100.0 mm |
 | Centre hole | 7.5 mm (+ 38.1 mm dink) | 7.5 mm (+ 38.1 mm dink) | 7.24 mm | 7.24 mm |
 
-The RIAA standard leaves the label diameter to the plant. These figures
-therefore come from the curated pressing-plant template registry in
-`record-plant`. The published trim collects at three values: 92 mm on a 7 in
-(25 of 44 templates), 100 mm on a 12 in (18 of 26), and 100 mm on a 10 in
-(6 of 9).
+Label diameters follow published pressing-plant templates: 92 mm on modern 7 in pressings, 84 mm on `single45vintage` (leaving 39 px of label clearance vs 26 px on `single45`), and 100 mm on 10 in and 12 in pressings. Both 7 in profiles carry a 35.1 mm knockout inside the 38.1 mm dink (independent of hole style).
 
-The 7 in has a second group of trim values, and `single45vintage` carries it.
-Ten templates trim at 83.6–84 mm: GZ, Memphis, Press On, Precision, Sonic Wax UK
-and XVINYLX. The other twenty-five templates trim at 92 mm. The hole size and
-the trim value are independent. Precision publishes 83.94 mm for its small-hole
-labels and for its large-hole labels. Gotta Groove publishes 92.07 mm for both.
-Thirteen templates cover either hole under one spec. A record therefore carries
-a profile and a hole independently, and a dinked 1950s single is
-`single45vintage` with its knockout removed. The smaller paper leaves 39 px of
-label clearance, against 26 px on the modern profile. The run-out and the locked
-groove are cut in that clearance.
+### The Groove, Rim to Label
 
-Both 7 in profiles carry a 35.1 mm knockout inside the 38.1 mm dink. The
-knockout is the removable centre. Its diameter is the dink less a 1.5 mm
-perforation on each side. A plant specifies that perforation. A caliper laid
-across the knockout reads the molded edge and gives 35 mm.
+The cut is one continuous spiral from rim to label. The stylus travels left to right through every band below, transitioning from the programme into the silent groove at the exact exit angle and terminating in a closed locked groove:
 
-Most plants ship one shared "10/12 in label" template. A plant that draws a
-dedicated 10 in file also specifies 100 mm. Plants offer a 7 in label on a 10 in
-record as a customer option, and 100 mm stays the default.
-
-`margin_diameter_mm` is the format's own value. It sets the outer margin band,
-and each profile places it proportionally within the gap between the outermost
-groove and the disc edge.
-
-### The groove, rim to label
-
-The cut is one continuous groove from the rim to the label. The stylus travels
-left to right through every band below. The silent groove takes the groove up at the
-exact angle at which the programme leaves it, so a reader passes from the
-payload into the silent groove in one move. The groove ends in a closed ring, which is
-the locked groove.
-
-```
+```text
    travel of the stylus  ─────────────────────────────────────────────────────▶
 
    r_outer   payload_outer   cut_inner      entry        lock    label_radius
@@ -70,238 +111,80 @@ the locked groove.
    │groove│            │               │             │ least 3.2  │ IEC    │      │
    ├──────┼────────────┼───────────────┼─────────────┼────────────┴────────┼──────┤
    │  ―   │ BRD1 [1/2] │ audio payload │ free carrier│ BRD1 [2/2]          │  ―   │
-   │      │ grey 96-159│ rgb / toned   │ the record's│ matte, iso-luma     │      │
-   │      │ 6 bits/px  │ 20 bits/px    │ own tone    │ 6 bits/px           │      │
+   │      │ 2-2-2 LSB  │ rgb / toned-v3│ 2-2-2 LSB   │ 2-2-2 LSB           │      │
+   │      │ 6 bits/px  │ 16–24 bits/px │ 6 bits/px   │ 6 bits/px           │      │
    └──────┴────────────┴───────────────┴─────────────┴─────────────────────┴──────┘
                         └── the cut stops where the programme ends;
                             the run-out takes the room to the lock
 ```
 
-**Lead-in** — two fixed turns at the rim. This band carries the whole BRD1
-descriptor, including the 29-byte prefix that a decoder reads first. A decoder
-must read the prefix before it knows any palette, so this band is painted in
-plain grey: 64 consecutive rungs, 96 to 159, at six bits to a pixel. The window
-sits at the centre of the range. The lead-in and the run-out are visible rings,
-and a ladder that reaches black and white draws them as a barcode. Sixty-four
-rungs one value apart need sixty-four values, so the band sits in the middle
-with 96 values of headroom on each side. A decoder matches each pixel to one
-exact rung. The path from cutter to reader is lossless, so a pixel off the
-ladder is a corrupted pixel, and the decoder refuses it.
+* **Lead-in:** Two fixed turns at the rim carrying the 29-byte `BRD1` prefix and leading segments (up to 2,428 bytes on an LP) using self-bootstrapping `2-2-2` RGB-LSB coding (6 bits/pixel, continuously toned to the artwork with causal blue-noise dithering).
+* **Programme:** The `BRS1` audio stream, laid out from `payload_outer` inward at the solved pitch `b` down to `cut_inner_radius`. `toned-v3` automatically chooses the lowest `bpp` in `16..=20` that preserves crisp daylight between turns, stepping up to 20 bpp on full sides (~330 KB on 7", ~412 KB on 10", ~457 KB on 12").
+* **Silent groove:** 2 px/turn (2–3 turns) bridging programme exit to run-out entry; exposed to `record-sidecar` as an addressable free carrier.
+* **Run-out & Locked groove (Rev 4):** Constant-pitch run-out derived deterministically from `cut_inner_radius` (nominally 6.4 mm/turn, floor 3.2 mm/turn per IEC 60098), ending in a closed locked groove at IEC finishing-groove diameter (105.6 mm on 10"/12", 96.4 mm on 7"). Together they form the trailer carrier for any `BRD1` bytes exceeding lead-in capacity (guaranteed ≥ 512 bytes on every profile). See [`docs/DEAD_WAX_STUDY.md`](docs/DEAD_WAX_STUDY.md).
+* **Land:** Bare vinyl between the locked groove and the paper label (2.9 mm on 12", 3.0 mm on 10", 2.3 mm on 7").
 
-The lead-in is the one grey band. The ladder is the encoding of the bootstrap.
-The silent groove and the trailer are grooves on a picture record, and they are cut in
-the colours of the picture. The stream fills the lead-in first, to its capacity
-of 2 428 bytes on an LP. A toned record with its wheel, title, artist, label,
-catalogue number and URL weighs 282 bytes. The stream crosses into the trailer
-after the lead-in is full. The split falls on a byte boundary, so each band
-packs its own bits.
+### Exact Canvas Radii (`576 × 576`)
 
-The ladder changed at draft-05, and that change breaks compatibility. The
-ladder encodes the descriptor itself, so a record cut under draft-04 fails at
-the BRD1 magic and stays unreadable. A field inside the descriptor cannot
-version this change, because the descriptor is the unreadable part. Re-cut a
-record of that vintage.
+Every profile fills the `576 × 576` canvas at `outer_radius_px = 287`, so the **label-to-disc ratio** communicates physical format identity on screen (52.7% for 7", 39.9% for 10", 33.2% for 12"):
 
-**Programme** — the audio, at the pitch the fit solved for. It is laid out
-from the rim against a nominal span and stops at `cut_inner_radius`, which
-the prefix carries.
-
-**Silent groove** — from the end of the programme to the first turn of the
-run-out. The silent groove is 2 px from turn to turn on every profile: one
-pixel of groove and one pixel of vinyl. It has 3 turns when the room permits
-them, and 2 turns on a full side.
-
-The silent groove is a carrier: an ordered, addressable pixel sequence, reproducible
-from the prefix alone. It is cut in the tone of the record. Each pixel takes the
-colour of the wheel pocket it passes through, which is the colour that the
-programme above it is cut in. The change of feed is therefore a change of pitch
-at one colour. `SEGMENT_SILENT_GROOVE_EXTENT` (33) declares the band, and the format
-offers it to sidecars, which write it as a groove. A record that offers no
-palette for the band declares no extent.
-
-**Run-out** — the spiral from the silent groove to the locked groove. Lead-out
-geometry revision 4 cuts the run-out at one constant pitch. The pitch is
-6.4 mm a turn when the room permits it, and it is a minimum of 3.2 mm. These
-values are the nominal pitch and the lower limit of IEC 60098. The run-out
-has at least one turn.
-
-The turn count is **derived**. The encoder and the decoder compute the band
-from `cut_inner_radius`, which the prefix carries. The band fills the room
-between the silent groove and the lock. The count is the number of 6.4 mm
-turns nearest to that room, and the pitch is the room divided by the count.
-The wire holds no count, so the two sides compute one answer.
-
-A short side has many run-out turns. A 60,000-byte cut has 4 turns on a 7",
-8 turns on a 10" and 11 turns on a 12". A full side has one turn, at 3.2 mm
-on a 7", 3.6 mm on a 10" and 3.4 mm on a 12".
-
-The programme stops at the programme floor. The floor holds the locked
-groove, one run-out turn at 3.2 mm, two silent-groove turns and one raster
-gap. A full side can cut inside the minimum inside diameter of recording
-(`payload_inner_radius`). `docs/DEAD_WAX_STUDY.md` gives the reasons for this
-layout and the capacity of each profile.
-
-**Locked groove** — one closed revolution at the lower limit of the
-finishing-groove diameter of IEC 60098: 105.6 mm across on a 12" or a 10",
-and 96.4 mm across on a 7".
-
-**Land** — the bare vinyl from the locked groove to the label. It is 2.9 mm on
-a 12", 3.0 mm on a 10" and 2.3 mm on a 7". A plant etches or stamps its
-matrix marks into the land.
-
-The pixel sequence of the locked groove is cyclic. A reader that passes the
-end of the lock goes back to the first pixel of the lock. A reader passes the
-run-out one time and repeats the lock.
-
-The run-out and the lock together are the trailer carrier — one ordered
-sequence holding whatever of the BRD1 stream outgrew the lead-in, guaranteed to
-hold **512 bytes** on every profile at every extent, and a filled band holds
-several times that.
-
-The trailer rings cross the artwork nearest the label. They carry data rather
-than a visible message. They are therefore cut in a colour that the picture
-already holds at that radius, and they read as part of the record.
-
-The trailer takes one of two tonings. A record with a wheel cuts the trailer by
-the wheel: each pixel takes the colour of the pocket it passes through, which is
-the colour the band it crosses was read in. A record without a wheel cuts the
-trailer in one tone. The caller chooses that tone by reading the artwork, and
-`SEGMENT_LEAD_OUT_GEOMETRY` (35) names it on the wire.
-
-Both tonings make the band writable. The bytes use the same 64-symbol ladder at
-the same six bits to a pixel, in **iso-luma colours around a base tone**. The
-palette varies the colour and holds the luma constant, so a written ring and an
-unwritten ring carry the same brightness. The palette derives from the base tone
-alone, as the tightest luma window that yields 64 colours. A wheeled trailer
-derives one palette for each pocket, from that pocket's own tone.
-
-A reader needs the toning before it reaches the band. Segment 35 is therefore
-written at the front of the body, before any field whose length a writer
-chooses. A wheeled trailer needs the tone clock map instead, and that map must
-fit in the lead-in. The encoder refuses a cut that satisfies neither condition.
-
-The exact radii, in rendered pixels on the 576 x 576 canvas:
-
-| | `single45` | `single45vintage` | `ten` | `lp` |
-| --- | --- | --- | --- | --- |
-| Disc edge | 287 | 287 | 287 | 287 |
-| Outer rim thickness | 4 | 4 | 4 | 4 |
-| Lead-in band thickness | 6 | 6 | 7 | 5 |
-| Payload outer radius | 280 | 280 | 279 | 281 |
-| Payload inner radius | 177 | 177 | 138 | 115 |
-| Label radius | 151 | 138 | 114 | 95 |
-| Spindle hole radius | 12 | 12 | 8 | 7 |
-| Dink radius | 63 | 63 | none | none |
-| Dink knockout radius | 58 | 58 | none | none |
-| Lead-in turns | 2 | 2 | 2 | 2 |
-| Locked groove radius | 158.5 | 158.5 | 120.8 | 100.5 |
-| Silent groove pitch, px/turn | 2 | 2 | 2 | 2 |
+| Feature | `single45` | `single45vintage` | `ten` | `lp` |
+| --- | ---: | ---: | ---: | ---: |
+| Disc edge | 287 px | 287 px | 287 px | 287 px |
+| Outer rim thickness | 4 px | 4 px | 4 px | 4 px |
+| Lead-in band thickness | 6 px | 6 px | 7 px | 5 px |
+| Payload outer radius | 280 px | 280 px | 279 px | 281 px |
+| Payload inner radius | 177 px | 177 px | 138 px | 115 px |
+| Locked groove radius | 158.5 px | 158.5 px | 120.8 px | 100.5 px |
+| Label radius | 151 px | 138 px | 114 px | 95 px |
+| Spindle hole radius | 12 px | 12 px | 8 px | 7 px |
+| Dink / knockout radius | 63 / 58 px | 63 / 58 px | none | none |
 | Pixels per mm | 3.2875 | 3.2875 | 2.2884 | 1.9032 |
 
-The silent groove pitch is 2 px on every profile. The run-out pitch and the
-locked-groove radius are physical: the four profiles render to one canvas at
-four scales, so a value fixed in pixels gives four distances.
+---
 
-### Canvas mapping
+## Record Attestation
 
-The rendered disc fills the canvas. `outer_radius_px` is **287** for every
-profile, so every format draws at one size at every physical diameter. **The
-label-to-disc ratio** therefore carries the format identity on screen, because a
-near-constant label occupies more of a smaller disc:
+A pressed record is immutable, and its release commitment covers both the audio stream and every descriptive statement the record makes about itself (title, artist, label, catalogue number, copyright, credits, tone field, and cut geometry).
 
-| Profile | Label radius | Ratio of canvas | Label / disc | Payload band |
-| --- | --- | --- | --- | --- |
-| `single45` | 151 px | 0.5243 | **52.7 %** | 177 -> 280 px (103 px) |
-| `ten` | 114 px | 0.3958 | **39.9 %** | 138 -> 279 px (141 px) |
-| `lp` | 95 px | 0.3299 | **33.2 %** | 115 -> 281 px (166 px) |
+Four post-press items may arrive separately under deferred or replaceable signatures:
 
-Radii are scaled from each profile's own physical geometry and rounded to whole
-pixels:
+* **Chain anchor, ISRC, and barcode:** Issued after pressing; each requires a deferred attestation bound to the record's release commitment.
+* **Sidecar (`BSC1`):** Designed to be rewritten as editions are issued or labels are re-authored; carries its own self-contained attestation replaced on each write.
 
-```
-scale        = outer_radius_px / (finished_diameter_mm / 2)
-feature_px   = round((feature_mm / 2) * scale)
-```
+The artist (via EIP-191 wallet signing or account-based creator authorisation), a platform, or both may sign one release commitment. `record-verify` reconstructs canonical identities, verifies Ed25519 / EIP-191 signatures, and validates append-only registration receipt chains. See [`bitneedle-format/README.md`](bitneedle-format/README.md) for full details.
 
-Reversing that rounding recovers the physical label to within 0.4 mm: 91.9 mm,
-99.6 mm and 99.8 mm, against plant targets of 92 mm, 100 mm and 100 mm. The
-drawn proportions therefore match the physical object, and a UI can use the
-ratio above as the glyph for a format.
+---
 
-`margin_radius` lands on 283 px for all three profiles, so every format shares
-an `outer_rim_thickness` of 4 px. Every radius below the margin varies by
-profile. `lead_in_band_thickness` is the gap between the margin and the scaled
-outer recorded diameter, at 6 px, 7 px and 5 px. `payload_outer_radius`
-therefore lands at 280 px, 279 px and 281 px. The inner edge moves further, and
-it follows the minimum inside diameter of recording rather than the label. The
-label clearance below it is the difference between the two, at 26 px, 24 px and
-20 px.
+## Repository Scope & Licensing
 
-## Record attestation
+Different licences apply to the components in this workspace:
 
-A pressed record is immutable, and its signature covers that state. The release
-commitment covers the audio and every statement the record makes about itself:
-title, artist, label, catalogue number, copyright, credit, the palette, and the
-geometry it was cut at. A new title or a new attribution on a signed record
-therefore produces a different release.
+* **Apache License, Version 2.0** ([`LICENSE`](LICENSE)) applies to the decoding, verification, and interoperability crates.
+* **CC0-1.0** applies to `bitneedle-id`.
+* **Wavey Artist Source Licence** ([`LICENSE-ARTIST`](LICENSE-ARTIST)) applies to the record-authoring crates. Qualifying Artists and Artist Entities may use these crates to make and sell their own Bitneedle records; record labels, platforms, and other commercial users require a separate licence (see Section 15 of `LICENSE-ARTIST`).
 
-Four items may arrive after the press. Each item arrives signed:
+A patent licence comes solely from the applicable component licence; every other patent right stays reserved on publication and patent-pending technology stays patent pending. Refer to [`PATENTS.md`](PATENTS.md) for the patent notice and the limited decoder pledge.
 
-- **A chain anchor, an ISRC, a barcode.** Each is issued after the press: an
-  anchor needs a commitment to anchor, and registrars assign ISRCs and barcodes
-  on their own schedule. They sit outside the release commitment, and writing
-  any of them requires the deferred attestation that signs them, bound to the
-  record they belong to.
-- **The sidecar.** It is meant to be rewritten — editions are issued, labels
-  are re-authored — so it carries its own attestation, replaced each time it
-  is written. Whoever writes it signs what they wrote.
-
-The artist, a platform, or both may sign a release. Each party adds a separate
-signature over one commitment. `record-verify` and its caller resolve the owner
-of a key, outside the wire format.
-
-`bitneedle-format/README.md` sets this out in full.
-
-## Licensing
-
-Different licenses apply to the components in this repository.
-
-- The Apache License, Version 2.0, applies to the decoding, verification, and
-  interoperability crates. Refer to `LICENSE`.
-- The Wavey Artist Source Licence applies to the record-authoring crates. Refer
-  to `LICENSE-ARTIST`.
-- Qualifying Artists and Artist Entities can use the record-authoring crates to
-  make and sell their own Bitneedle records.
-- A label, platform, or other commercial user must get a separate license.
-
-The `Cargo.toml` and `LICENSE` files identify the license for each crate. A
-patent license comes from the applicable component license and from that alone.
-Every other patent right stays reserved on publication, and patent-pending
-technology stays patent pending. Refer to `PATENTS.md` for the patent notice
-and the limited decoder pledge.
-
-## Repository scope
-
-| Crate | License | Role |
+| Crate | Licence | Role |
 | --- | --- | --- |
-| `record-core` | Apache-2.0 | Shared geometry, record-profile, chunk/gap, and spiral-index primitives used by both decoder and authoring tools. |
-| `record-descriptor` | Apache-2.0 | BRD1 descriptor wire format, parsing, and decoding, including the signed identity a release commitment is taken over. |
-| `record-package` | Apache-2.0 | Optional BPK1 container for exact BRD1, BRS1, and BSC1 component bytes. |
-| `record-decode` | Apache-2.0 | Decode and inspect Bitneedle picture-record images. |
-| `record-verify` | Apache-2.0 | Canonical hashing, registration receipt chains, and signature verification. |
-| `record-sidecar` | Apache-2.0 | Sidecar structures used to support recovery and inspection, and the attestation a sidecar carries over its own contents. |
-| `record-wasm` | Apache-2.0 | WebAssembly facade for decoding, verification, and sidecar inspection. |
-| `player-wasm` | Apache-2.0 | WebAssembly playback/decoding orchestration helpers for Bitneedle player apps (metadata resolution, cache keys, scratch control; the playback side alone). |
-| `bytes2rgb` | Apache-2.0 | Low-level pixel-to-byte utilities used by decoder and verification tools. |
-| `bitneedle-id` | CC0-1.0 | Typed prefixed ULID identifiers for public record objects. |
-| `record-groove` | Wavey Artist Source Licence | Byte-to-pixel carrier encoding, toned palette construction, and OKLCH helpers. |
-| `record-label` | Wavey Artist Source Licence | Canonical label geometry and spindle/dink cutout authoring primitives. |
-| `record-render` | Wavey Artist Source Licence | Constructs and renders the finished record PNG. |
-| `record-cut` | Wavey Artist Source Licence | Canonical BRS1 record-stream authoring/encoding, BRD1 descriptor authoring (`descriptor` module), and GAP1 authoring (`gap` module). |
-| `record-cut-wasm` | Wavey Artist Source Licence | WebAssembly facade for record rendering, program assembly, and record-label profile helpers. |
+| [`bitneedle`](bitneedle) | Apache-2.0 | Reference CLI and library for decoding Bitneedle picture records. |
+| [`record-core`](record-core) | Apache-2.0 | Shared geometry, record-profile, chunk/gap, and spiral-index primitives. |
+| [`record-descriptor`](record-descriptor) | Apache-2.0 | `BRD1` descriptor wire format, parsing, `2-2-2` RGB-LSB decoding, and release commitment identity. |
+| [`record-package`](record-package) | Apache-2.0 | Optional `BPK1` container for exact `BRD1`, `BRS1`, and `BSC1` component bytes. |
+| [`record-decode`](record-decode) | Apache-2.0 | Decode and inspect Bitneedle picture-record PNG images. |
+| [`record-verify`](record-verify) | Apache-2.0 | Canonical hashing, registration receipt chains, and Ed25519 / EIP-191 signature verification. |
+| [`record-wasm`](record-wasm) | Apache-2.0 | WebAssembly facade for decoding, verification, and sidecar inspection. |
+| [`bytes2rgb`](bytes2rgb) | Apache-2.0 | Blind decoder-side colour/byte utilities and `toned-v3` tone-field decoding. |
+| [`test-spin`](test-spin) | Apache-2.0 | Record inspection, structure reporting, and verification test harness CLI. |
+| [`bitneedle-id`](bitneedle-id) | CC0-1.0 | Typed prefixed ULID identifiers for public record objects. |
+| [`record-groove`](record-groove) | Wavey Artist Source Licence | Byte-to-pixel carrier encoding, `toned-v3` tone-field authoring, and OKLCH helpers. |
+| [`record-label`](record-label) | Wavey Artist Source Licence | Canonical label geometry and spindle/dink cutout authoring primitives. |
+| [`record-render`](record-render) | Wavey Artist Source Licence | Constructs and renders finished `576 × 576` picture-record PNGs. |
+| [`record-cut`](record-cut) | Wavey Artist Source Licence | Canonical `BRS1` stream authoring, `BRD1` descriptor authoring, and `GAP1` authoring. |
+| [`record-sidecar`](record-sidecar) | Wavey Artist Source Licence | `BSC1` steganographic data carrier authoring, capacity planning, and sidecar attestation. |
+| [`record-proof`](record-proof) | Wavey Artist Source Licence | Print-proof post-processing with colour calibration targets around the disc. |
+| [`record-cut-wasm`](record-cut-wasm) | Wavey Artist Source Licence | WebAssembly facade for record rendering, programme assembly, and label profile helpers. |
+| [`ordinals`](ordinals) | — | Browser-only recursive Bitcoin Ordinals record renderer (`record-core` spiral parity). |
 
-This repository is the public reference implementation. The commercial
-Bitneedle record authoring platform is a separate product. Use of the applicable crates
-under the Wavey Artist Source Licence is limited to Artists and Artist
-Entities. Record labels, platforms, and other commercial users need a separate
-license. Refer to section 15 of `LICENSE-ARTIST`.
+This repository is the public reference implementation. The commercial Bitneedle authoring platform is a separate product.
