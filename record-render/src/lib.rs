@@ -3064,9 +3064,8 @@ fn render_payload_codes_to_transparent_spiral(
 pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
 pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
 
-/// Selects the cleanest adaptive `bits_per_pixel` in `16..=20` (with fallback
-/// to `21` if needed) so non-full sides automatically get 4×–16× tighter colour
-/// cubes with clean groove spacing while dense sides keep 100% of full capacity.
+/// Selects the cleanest adaptive density, preserving daylight on short sides
+/// and checking the actual spiral capacity before packing a dense side.
 pub fn adaptive_tone_field_bpp(byte_length: usize, record_profile: &str) -> Result<u8> {
     let g = record_core::describe_record_profile(record_profile)?;
     let r_out = g.payload_outer_radius as f64;
@@ -3077,7 +3076,6 @@ pub fn adaptive_tone_field_bpp(byte_length: usize, record_profile: &str) -> Resu
     let annulus_area = std::f64::consts::PI * (r_out * r_out - r_floor * r_floor).max(1.0);
     // Clean-spacing pixel target (~1.75 px/turn keeps crisp daylight between turns)
     let clean_pixels = (annulus_area / 1.75) as usize;
-    let floor_pixels = (annulus_area * 0.88) as usize;
 
     // Step 1: Prefer the lowest bpp in 16..=20 that still preserves clean
     // daylight between adjacent spiral turns (~1.75 px/turn).
@@ -3087,15 +3085,25 @@ pub fn adaptive_tone_field_bpp(byte_length: usize, record_profile: &str) -> Resu
             return Ok(bpp);
         }
     }
-    // Step 2: Once the side is dense enough to tighten below 1.75 px/turn,
-    // stay at 20 bpp so the spiral keeps maximum breathing room (stepping up
-    // to 21 bpp only if 20 bpp would exceed the Rev-4 floor).
-    let needed_20 = byte_length.saturating_mul(8).div_ceil(20);
-    if needed_20 <= floor_pixels {
-        Ok(20)
-    } else {
-        Ok(21)
+    // Area is not capacity: the rasterized spiral can revisit pixels. Use
+    // the same minimum-pitch mask as solve_cut, rather than a percentage of
+    // the annulus that can promise a fit the renderer cannot deliver.
+    let floor_pixels = count_spiral_mask_pixels(
+        RECORD_WIDTH,
+        RECORD_HEIGHT,
+        record_core::MIN_PROGRAMME_TURN_SEPARATION_PX / (2.0 * PI),
+        &SpiralFamily::Archimedean,
+        record_profile,
+        1.0,
+        true,
+    )?;
+    for bpp in 20u8..=record_descriptor::TONED_MAX_BITS_PER_PIXEL {
+        let needed = byte_length.saturating_mul(8).div_ceil(usize::from(bpp));
+        if needed <= floor_pixels {
+            return Ok(bpp);
+        }
     }
+    bail!("the programme exceeds this record profile's groove capacity")
 }
 
 fn groove_field_track(
@@ -3479,6 +3487,41 @@ mod tests {
     use std::path::PathBuf;
 
     const WESTSIDE_DURATION_SECONDS: f64 = 208.509396;
+
+    #[test]
+    fn dense_tone_field_uses_a_density_the_spiral_can_hold() {
+        for profile in ["single45", "ten", "lp"] {
+            let capacity = count_spiral_mask_pixels(
+                RECORD_WIDTH, RECORD_HEIGHT,
+                record_core::MIN_PROGRAMME_TURN_SEPARATION_PX / (2.0 * PI),
+                &SpiralFamily::Archimedean, profile, 1.0, true,
+            ).unwrap();
+            // This fits at 23 bits, but the old unconditional 21-bit fallback
+            // failed in solve_cut even though the format still had capacity.
+            let bytes = capacity * 23 / 8;
+            let bpp = adaptive_tone_field_bpp(bytes, profile).unwrap();
+            assert_eq!(bpp, 23, "{profile}");
+            assert_eq!(adaptive_tone_field_bpp(2_500, profile).unwrap(), 16);
+            assert!(adaptive_tone_field_bpp(capacity * 3 + 1, profile).is_err());
+            let options = serde_json::json!({
+                "grooveToneField": {"gridSize": 1, "rgb": [128, 80, 170]},
+                "verify": true,
+            }).to_string();
+            let input = RecordStreamInput {
+                payload_descriptors: vec![PayloadDescriptorInput::from_container("TEST")],
+                tracks: vec![TrackInput { title: "Dense side".into(),
+                    first_revolution_index: None, revolution_count: None }],
+                track_gaps: vec![],
+            };
+            let entries = vec![PayloadEntryInput {
+                payload_descriptor_index: 0,
+                bytes: codec_bytes(64, 6_000).into_iter().cycle().take(bytes - 1_024).collect(),
+            }];
+            let stream = encode_record_stream(&input, &entries).unwrap();
+            render_payload_codes_to_png(&stream, "rgb", profile, 300.0, Some(&options))
+                .unwrap_or_else(|error| panic!("{profile}: {error:#}"));
+        }
+    }
 
     #[test]
     fn fit_counter_matches_materialized_spiral_mask() {
