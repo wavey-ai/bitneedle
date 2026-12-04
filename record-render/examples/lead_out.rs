@@ -1,7 +1,7 @@
 // Copyright © Wavey Inc
 // Licensed under the Wavey Artist Source Licence.
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
-// Commercial licensing: licence@yl.vin
+// Commercial licensing: label@yl.vin
 
 //! The lead-out drawn on its own: the run-out turns, the locked groove that
 //! they descend into, and a label.

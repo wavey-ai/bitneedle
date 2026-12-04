@@ -52,5 +52,5 @@ Individual artists and artist-controlled entities may use it free of charge to
 create and sell records containing their own work.
 Record labels, platforms, hosted services, technology providers, and other
 commercial users require a separate license from Wavey Inc.
-Commercial licensing: license@yl.vin
+Commercial licensing: label@yl.vin
 This crate is not open-source software.

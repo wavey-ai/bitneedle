@@ -86,4 +86,4 @@ kept confidential or that you are not authorized to contribute.
 Commercial authorization for any `toned-v3` or Bitneedle encoding, decoding,
 record creation, issuance, minting, inscription, manufacturing, marketing,
 marketplace, SDK, API, or platform use requires a separate written licence from
-Wavey Inc (`licence@yl.vin`).
+Wavey Inc (`label@yl.vin`).
