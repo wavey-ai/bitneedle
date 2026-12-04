@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Optional BPK1 transport container for exact Bitneedle record components.
 //!
 //! BPK1 preserves one BRD1 descriptor, one BRS1 record stream, and an optional

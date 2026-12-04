@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Payload capacity of a cut below the raster floor.
 //!
 //! The fit solves for a pitch that puts N carrier pixels across the band.

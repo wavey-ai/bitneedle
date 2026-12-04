@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Revolution and release commitment hashing for the final compact format.
 //!
 //! See `TODO-final-one-ecdc-per-revolution.md` sections 1.3 and 1.4 for the

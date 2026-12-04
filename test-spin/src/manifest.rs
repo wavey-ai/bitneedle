@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! The test-spin report, flat.
 //!
 //! `inspect_record_png` writes a diagnostic: hex prefixes, per-entry tables,

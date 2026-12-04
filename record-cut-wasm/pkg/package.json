@@ -9,6 +9,7 @@
     "url": "https://github.com/wavey-ai/bitneedle"
   },
   "files": [
+    "LICENSE",
     "bitneedle_record_author_bg.wasm",
     "bitneedle_record_author.js",
     "bitneedle_record_author.d.ts"

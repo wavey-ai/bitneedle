@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Ink profile of a groove along a radius.
 //!
 //!     cargo run --release -p record-render --example radial_profile -- <png> [rays]

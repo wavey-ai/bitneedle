@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Render one payload at a range of groove spans, for eyeballing the cut.
 //!
 //! `cargo run -p record-render --example cut_span_sheet -- <out_dir> <payload> <profile>`

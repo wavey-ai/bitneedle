@@ -4,7 +4,7 @@ version = "0.1.9"
 edition = "2021"
 description = "bitneedle public verification: canonical hashing, registration receipt chains, and signature verification"
 repository = "https://github.com/wavey-ai/bitneedle"
-license = "Apache-2.0"
+license-file = "LICENSE"
 
 [dependencies]
 anyhow = "1"

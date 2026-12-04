@@ -14,3 +14,10 @@ record-test [--verbose] <record.png> [bundle.json] [manifest]
 
 `manifest` is optional. BRD1 embeds a binary `SignedReleaseReference`. Supply
 the external manifest to render its human-readable form beside that reference.
+
+## Licence
+
+This crate is source-available under the **Wavey Artist Source Licence**
+(`LICENSE`). Patent pending. All patent rights are reserved except as expressly
+granted by the licence. Commercial licensing: `licence@yl.vin`.
+This crate is not open-source software.
