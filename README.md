@@ -19,6 +19,15 @@ Bitneedle started in June 2024 to store a musical release directly on Bitcoin wi
 
 Between 23 June and 15 July 2024, UK artist **Lori Asha** inscribed ***Sugar Free — Bitcoin Editions*** as eight 45 rpm singles. Each single used EnCodec 48 kHz compression, packed three bytes per pixel into an RGB track-map PNG, and was inscribed on Bitcoin. A shared on-chain recursive runtime (CSS, label artwork layers, spiral plotter, sleeve view, and BMP exporter) builds each `576 × 576` record in the browser from the Bitcoin inscriptions alone.
 
+### Evolution from 2024 to `draft-07`
+
+The 2024 Bitcoin editions stored one track per raw RGB map and relied on an external wrapper to plot the spiral, apply label artwork, and supply track metadata. The format later expanded into a self-describing standalone image (`draft-07`) that requires no external wrapper or runtime:
+
+* **Self-describing header (`BRD1`):** Geometry, spiral pitch, stream length, metadata, and release references sit inside the lead-in and run-out grooves.
+* **Multi-track framed stream (`BRS1`):** Replaces a single raw byte dump with CRC-checked chunks, track tables, inter-track silence (`GAP1`), multiple codecs, and optional encryption.
+* **Physical profiles:** Expands from one 7-inch single layout to four RIAA/IEC disc profiles (`single45`, `single45vintage`, `ten`, `lp`) with lead-in, programme, silent groove, run-out, and finishing groove bands.
+* **Picture-matched grooves and sidecars:** Adds `toned-v3` continuous background colour fields alongside raw 24-bit RGB, `2-2-2` RGB-LSB metadata coding, cryptographic attestation, and optional `BSC1` sidecars for post-press data.
+
 <table>
   <tr>
     <td align="center" width="50%">
