@@ -18,3 +18,10 @@ BPK1
 Use `encode_package` to create a package. Use `parse_package` to validate and access its sections.
 
 See `../bitneedle-format/draft-bitneedle-picture-record-format-03.txt` for the wire format.
+
+## Licence
+
+This crate is source-available under the **Wavey Artist Source Licence**
+(`LICENSE`). Patent pending. All patent rights are reserved except as expressly
+granted by the licence. Commercial licensing: `licence@yl.vin`.
+This crate is not open-source software.

@@ -4,7 +4,7 @@ version = "0.1.9"
 edition = "2021"
 description = "WebAssembly facade for Bitneedle record decoding, verification, and sidecar inspection."
 repository = "https://github.com/wavey-ai/bitneedle"
-license = "Apache-2.0"
+license-file = "LICENSE"
 
 [lib]
 name = "bitneedle_record"

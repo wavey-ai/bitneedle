@@ -5,7 +5,7 @@ edition = "2021"
 description = "colour utilities: byte/RGB conversion, luma, hex colours"
 repository = "https://github.com/wavey-ai/bitneedle"
 readme = "README.md"
-license = "Apache-2.0"
+license-file = "LICENSE"
 
 [dependencies]
 anyhow = "1"

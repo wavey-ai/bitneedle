@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Public trust and cryptographic verification for Bitneedle records.
 //!
 //! Structural BRS1 verification belongs to `record-core`.

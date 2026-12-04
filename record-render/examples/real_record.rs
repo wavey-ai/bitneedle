@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Render an actual record — payload, descriptor, lead-out and all — so the
 //! lead-out can be looked at on the disc it belongs to rather than on its own.
 //!

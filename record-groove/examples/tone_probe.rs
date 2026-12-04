@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 use record_groove::{TonedConfig, TonedPalette};
 
 /// sRGB -> OKLab, so a difference can be stated in a perceptually even space.

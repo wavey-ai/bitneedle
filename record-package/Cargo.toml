@@ -5,7 +5,7 @@ edition = "2021"
 description = "Optional BPK1 container for exact Bitneedle record components"
 repository = "https://github.com/wavey-ai/bitneedle"
 readme = "README.md"
-license = "Apache-2.0"
+license-file = "LICENSE"
 
 [dependencies]
 anyhow = "1"

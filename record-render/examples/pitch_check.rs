@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Does the tracer draw the pitch it is given?
 //!
 //! Builds a mask at a known `b` and measures the drawn separation, with no

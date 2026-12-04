@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! A measure of the pressed dead wax that lead-out geometry revision 4 cuts.
 //!
 //! For each profile the study renders a short side (60,000 payload bytes) and

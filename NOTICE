@@ -1,14 +1,19 @@
 Bitneedle
 Copyright 2026 Wavey Inc
 
-This repository contains public decoder and interoperability code for
-Bitneedle picture-record objects, and, in separately licensed crates, record-
-authoring code for Artists.
+This repository contains Bitneedle picture-record crates, including tone-field
+(`toned-v3`), `2-2-2` RGB-LSB, encoding, rendering, decoding, verification,
+and interoperability software.
 
-Decoding and interoperability crates are licensed under the Apache License,
-Version 2.0, in LICENSE. Record-authoring crates are licensed under the
-Wavey Artist Source Licence, in LICENSE-ARTIST. See each crate's Cargo.toml
-for its applicable licence.
+All Rust and WebAssembly crates in this repository (except the public-domain
+`bitneedle-id` URI helper and `bitneedle-format/` specification text, which are
+CC0-1.0 and grant no patent rights) are licensed under the Wavey Artist Source
+Licence, in LICENSE / LICENSE-ARTIST. This repository is source-available, not
+open-source software, and grants no Apache-2.0, MIT, or other open-source
+patent licence.
 
-Certain Bitneedle technologies are patent pending. See PATENTS.md for the
-public patent notice, interoperability pledge, and reserved-rights statement.
+Certain Bitneedle technologies, including `toned-v3` continuous tone-field
+encoding and blind decoding, `2-2-2` RGB-LSB carriers, and associated formats
+and methods, are patent pending. See PATENTS.md for the public patent notice,
+narrow non-commercial preservation pledge, and reserved-rights statement.
+Commercial licensing: licence@yl.vin

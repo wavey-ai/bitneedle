@@ -4,7 +4,7 @@ version = "0.1.9"
 edition = "2021"
 description = "Bitneedle record inspection/report CLI for testing and verification"
 repository = "https://github.com/wavey-ai/bitneedle"
-license = "Apache-2.0"
+license-file = "LICENSE"
 
 [[bin]]
 name = "record-test"

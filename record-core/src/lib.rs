@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Public Bitneedle record wire-format, geometry, decoding, and verification primitives.
 //!
 //! This crate is the authoritative implementation of the public BRD1/BRS1 wire

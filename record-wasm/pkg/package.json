@@ -3,12 +3,13 @@
   "type": "module",
   "description": "WebAssembly facade for Bitneedle record decoding, verification, and sidecar inspection.",
   "version": "0.1.6",
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "https://github.com/wavey-ai/bitneedle"
   },
   "files": [
+    "LICENSE",
     "bitneedle_record_bg.wasm",
     "bitneedle_record.js",
     "bitneedle_record.d.ts"

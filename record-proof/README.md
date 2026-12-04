@@ -28,3 +28,10 @@ Layout `proof-v1`:
 Every painted pixel is a deterministic function of the record descriptor.
 `ProofLayout::for_descriptor` therefore regenerates the expected color of every
 pixel block on the decode side.
+
+## Licence
+
+This crate is source-available under the **Wavey Artist Source Licence**
+(`LICENSE`). Patent pending. All patent rights are reserved except as expressly
+granted by the licence. Commercial licensing: `licence@yl.vin`.
+This crate is not open-source software.

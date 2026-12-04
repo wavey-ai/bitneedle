@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Everything a record carries beside its groove, checked.
 //!
 //! The payload — BRD1, BRS1, the spirals — was the only thing this tool ever

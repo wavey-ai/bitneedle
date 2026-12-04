@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Final BRS1 v2 transport chunk framing (section 3).
 //!
 //! Chunks carry no signature, index, count, or descriptor information —

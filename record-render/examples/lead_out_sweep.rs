@@ -1,3 +1,8 @@
+// Copyright © Wavey Inc
+// Licensed under the Wavey Artist Source Licence.
+// Patent pending. All patent rights are reserved except as expressly granted by the licence.
+// Commercial licensing: licence@yl.vin
+
 //! Synthetic tracks of decreasing length, rendered as whole records, so the
 //! lead-out can be watched taking over the room a short track leaves behind.
 //!
