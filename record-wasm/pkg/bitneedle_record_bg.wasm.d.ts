@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_wasmlabelthumbnail_free: (a: number, b: number) => void;
+export const __wbg_wasmpackedordinalassets_free: (a: number, b: number) => void;
 export const __wbg_wasmpayloaddecoderesult_free: (a: number, b: number) => void;
 export const buildEcdcProgrammeJson: (a: number, b: number) => [number, number, number, number];
 export const buildFixedContextSegmentPlanJson: (a: number, b: number) => [number, number, number, number];
@@ -24,6 +25,7 @@ export const decryptCacheEntry: (a: number, b: number, c: number, d: number, e: 
 export const encryptCacheEntry: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const extractBitneedlePackageSection: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const extractLabelThumbnail: (a: number, b: number, c: number, d: number) => [number, number, number];
+export const extractPackedOrdinalAssets: (a: number, b: number) => [number, number, number];
 export const inferRecordProfileFromPng: (a: number, b: number) => [number, number, number, number];
 export const initPanicHook: () => void;
 export const inspectBitneedlePackageJson: (a: number, b: number) => [number, number, number, number];
@@ -35,6 +37,9 @@ export const validateRecordHeaderJson: (a: number, b: number, c: number, d: numb
 export const validateSidecarContainer: (a: number, b: number) => [number, number, number, number];
 export const wasmlabelthumbnail_bytes: (a: number) => [number, number];
 export const wasmlabelthumbnail_mime: (a: number) => [number, number];
+export const wasmpackedordinalassets_metadataJson: (a: number) => [number, number];
+export const wasmpackedordinalassets_spiralMaskPng: (a: number) => [number, number];
+export const wasmpackedordinalassets_spiralPackedPng: (a: number) => [number, number];
 export const wasmpayloaddecoderesult_chunkStreamBytes: (a: number) => [number, number];
 export const wasmpayloaddecoderesult_metadataJson: (a: number) => [number, number];
 export const wasmpayloaddecoderesult_payloadBytes: (a: number) => [number, number];

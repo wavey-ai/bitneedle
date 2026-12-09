@@ -274,6 +274,44 @@ pub fn wasm_record_png_to_rgb_color_block_png(
     record_png_to_rgb_color_block_png(png_bytes, record_profile.as_deref()).map_err(to_js_error)
 }
 
+#[wasm_bindgen(js_name = extractPackedOrdinalAssets)]
+pub fn wasm_extract_packed_ordinal_assets(
+    png_bytes: &[u8],
+) -> Result<WasmPackedOrdinalAssets, JsValue> {
+    let assets = extract_packed_ordinal_assets(png_bytes).map_err(to_js_error)?;
+    let metadata_json = serde_json::to_string(&assets.metadata).map_err(to_js_error)?;
+    Ok(WasmPackedOrdinalAssets {
+        spiral_packed_png: assets.spiral_packed_png,
+        spiral_mask_png: assets.spiral_mask_png,
+        metadata_json,
+    })
+}
+
+#[wasm_bindgen]
+pub struct WasmPackedOrdinalAssets {
+    spiral_packed_png: Vec<u8>,
+    spiral_mask_png: Vec<u8>,
+    metadata_json: String,
+}
+
+#[wasm_bindgen]
+impl WasmPackedOrdinalAssets {
+    #[wasm_bindgen(js_name = spiralPackedPng)]
+    pub fn spiral_packed_png(&self) -> Vec<u8> {
+        self.spiral_packed_png.clone()
+    }
+
+    #[wasm_bindgen(js_name = spiralMaskPng)]
+    pub fn spiral_mask_png(&self) -> Vec<u8> {
+        self.spiral_mask_png.clone()
+    }
+
+    #[wasm_bindgen(js_name = metadataJson)]
+    pub fn metadata_json(&self) -> String {
+        self.metadata_json.clone()
+    }
+}
+
 #[wasm_bindgen]
 pub struct WasmPayloadDecodeResult {
     payload_bytes: Vec<u8>,
@@ -1753,6 +1791,213 @@ fn to_js_error(error: impl std::fmt::Display + std::fmt::Debug) -> JsValue {
     JsValue::from_str(&format!("{error:#?}"))
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackedOrdinalMetadata {
+    pub width: usize,
+    pub height: usize,
+    pub packed_side: usize,
+    pub record_profile: String,
+    pub payload_encoding: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub catalog_number: Option<String>,
+    pub label: Option<String>,
+    pub lead_in_pixels: usize,
+    pub programme_pixels: usize,
+    pub silent_groove_pixels: usize,
+    pub run_out_pixels: usize,
+    pub total_spiral_pixels: usize,
+    pub spiral_packed_bytes: usize,
+    pub spiral_mask_bytes: usize,
+    pub stream_bytes: usize,
+    pub has_sidecar: bool,
+    pub sidecar_bytes: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PackedOrdinalAssets {
+    pub spiral_packed_png: Vec<u8>,
+    pub spiral_mask_png: Vec<u8>,
+    pub metadata: PackedOrdinalMetadata,
+}
+
+fn encode_smallest_png(
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+    color_type: ExtendedColorType,
+) -> Result<Vec<u8>> {
+    let mut best: Option<Vec<u8>> = None;
+    for filter in [
+        FilterType::NoFilter,
+        FilterType::Sub,
+        FilterType::Up,
+        FilterType::Paeth,
+        FilterType::Adaptive,
+    ] {
+        let mut out = Vec::new();
+        let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Best, filter);
+        encoder
+            .write_image(pixels, width, height, color_type)
+            .context("failed to encode packed ordinal PNG")?;
+        if best.as_ref().is_none_or(|prev| out.len() < prev.len()) {
+            best = Some(out);
+        }
+    }
+    best.context("no PNG encoding candidate produced")
+}
+
+/// Extracts exact on-chain packed spiral assets (`spiral-packed.png` and
+/// 3-level `spiral-mask.png`) from any validated Bitneedle record PNG.
+///
+/// The mask encodes:
+/// - `0`: transparent outside the disc or inside the spindle hole
+/// - `128`: opaque disc/label pixel taken from the compressed base image
+/// - `255`: exact spiral pixel (lead-in, programme, silent groove, run-out/finish)
+///   read sequentially in raster order from `spiral-packed.png`.
+pub fn extract_packed_ordinal_assets(png_bytes: &[u8]) -> Result<PackedOrdinalAssets> {
+    let (width, height, rgba) = record_decode::load_record_rgba(png_bytes)
+        .context("failed to decode record RGBA pixels")?;
+    let decoded =
+        record_decode::decode_record_png(png_bytes).context("failed to decode Bitneedle record")?;
+    let desc = &decoded.descriptor;
+    let profile = &decoded.record_profile;
+
+    let cut_r_opt = (desc.cut_inner_radius > 0).then_some(i32::from(desc.cut_inner_radius));
+    let lead_in = record_core::build_lead_in_spiral_indices(width, height, profile, None, None, None)
+        .context("failed to trace lead-in spiral")?;
+    let mask = record_core::build_spiral_mask_at(
+        width,
+        height,
+        desc.b_value(),
+        &desc.spiral_family,
+        profile,
+        None,
+        None,
+        None,
+        desc.spiral_clockwise,
+        desc.lead_out_geometry_revision,
+    )
+    .context("failed to trace programme spiral")?;
+    let programme_count = decoded
+        .chunk_stream
+        .pixel_count
+        .min(mask.ordered_pixel_indices.len());
+    let programme = &mask.ordered_pixel_indices[..programme_count];
+    let silent = if let Some(cut_r) = cut_r_opt {
+        record_core::build_silent_groove_spiral_indices_at(
+            width,
+            height,
+            desc.b_value(),
+            &desc.spiral_family,
+            profile,
+            cut_r,
+            desc.spiral_clockwise,
+            desc.lead_out_geometry_revision,
+        )
+        .context("failed to trace silent groove spiral")?
+    } else {
+        Vec::new()
+    };
+    let run_out = record_core::build_run_out_spiral_indices_at(
+        width,
+        height,
+        desc.b_value(),
+        &desc.spiral_family,
+        profile,
+        cut_r_opt,
+        desc.spiral_clockwise,
+        desc.lead_out_geometry_revision,
+    )
+    .context("failed to trace run-out spiral")?;
+
+    let pixel_count = width
+        .checked_mul(height)
+        .context("record dimensions overflow")?;
+    let mut is_spiral = vec![false; pixel_count];
+    for &idx in lead_in
+        .iter()
+        .chain(programme.iter())
+        .chain(silent.iter())
+        .chain(run_out.iter())
+    {
+        if idx < pixel_count {
+            is_spiral[idx] = true;
+        }
+    }
+
+    let raster_indices: Vec<usize> = (0..pixel_count).filter(|&i| is_spiral[i]).collect();
+    if raster_indices.is_empty() {
+        bail!("extracted spiral contains no pixels");
+    }
+
+    let packed_side = (raster_indices.len() as f64).sqrt().ceil() as usize;
+    let mut packed_rgb = vec![0u8; packed_side * packed_side * 3];
+    for (out_idx, &pixel_idx) in raster_indices.iter().enumerate() {
+        let src = pixel_idx * 4;
+        let dst = out_idx * 3;
+        packed_rgb[dst..dst + 3].copy_from_slice(&rgba[src..src + 3]);
+    }
+    let spiral_packed_png = encode_smallest_png(
+        u32::try_from(packed_side).context("packed side exceeds u32")?,
+        u32::try_from(packed_side).context("packed side exceeds u32")?,
+        &packed_rgb,
+        ExtendedColorType::Rgb8,
+    )?;
+
+    let mut mask_l8 = vec![0u8; pixel_count];
+    for i in 0..pixel_count {
+        if is_spiral[i] {
+            mask_l8[i] = 255;
+        } else if rgba[i * 4 + 3] > 0 {
+            mask_l8[i] = 128;
+        }
+    }
+    let spiral_mask_png = encode_smallest_png(
+        u32::try_from(width).context("record width exceeds u32")?,
+        u32::try_from(height).context("record height exceeds u32")?,
+        &mask_l8,
+        ExtendedColorType::L8,
+    )?;
+
+    let sidecar_bytes = if desc.bsc_pointer.is_some() {
+        record_sidecar::decode_record_png_sidecar_bytes(png_bytes, Some(profile))
+            .map(|b| b.len())
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let metadata = PackedOrdinalMetadata {
+        width,
+        height,
+        packed_side,
+        record_profile: profile.clone(),
+        payload_encoding: desc.payload_encoding.clone(),
+        title: desc.title.clone(),
+        artist: desc.artist.clone(),
+        catalog_number: desc.catalog_number.clone(),
+        label: desc.label.clone(),
+        lead_in_pixels: lead_in.len(),
+        programme_pixels: programme.len(),
+        silent_groove_pixels: silent.len(),
+        run_out_pixels: run_out.len(),
+        total_spiral_pixels: raster_indices.len(),
+        spiral_packed_bytes: spiral_packed_png.len(),
+        spiral_mask_bytes: spiral_mask_png.len(),
+        stream_bytes: decoded.chunk_stream.bytes.len(),
+        has_sidecar: desc.bsc_pointer.is_some(),
+        sidecar_bytes,
+    };
+
+    Ok(PackedOrdinalAssets {
+        spiral_packed_png,
+        spiral_mask_png,
+        metadata,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1956,5 +2201,50 @@ mod tests {
                 serde_json::json!(1),
             ]
         );
+    }
+
+    #[test]
+    fn extract_packed_ordinal_assets_round_trips_through_decode() {
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../goldenfiles/records/bitneedle-carrier-tiers/bitneedle-carrier-tiers.record.png");
+        let original_png = std::fs::read(&golden).expect("goldenfile record");
+        let original = record_decode::decode_record_png(&original_png).unwrap();
+
+        let assets = extract_packed_ordinal_assets(&original_png).unwrap();
+        assert_eq!(assets.metadata.width, 576);
+        assert_eq!(assets.metadata.height, 576);
+        assert!(assets.metadata.total_spiral_pixels > 0);
+        assert!(assets.spiral_packed_png.len() < original_png.len());
+
+        // Reconstruct onto a flat grey synthetic base using only spiral-packed.png + spiral-mask.png.
+        let packed_rgb = image::load_from_memory(&assets.spiral_packed_png)
+            .unwrap()
+            .to_rgb8()
+            .into_raw();
+        let mask_l8 = image::load_from_memory(&assets.spiral_mask_png)
+            .unwrap()
+            .to_luma8()
+            .into_raw();
+        let mut recon = vec![0u8; 576 * 576 * 4];
+        let mut packed_offset = 0usize;
+        for (i, &m) in mask_l8.iter().enumerate() {
+            let off = i * 4;
+            if m > 200 {
+                recon[off..off + 3].copy_from_slice(&packed_rgb[packed_offset..packed_offset + 3]);
+                recon[off + 3] = 255;
+                packed_offset += 3;
+            } else if m > 64 {
+                recon[off..off + 4].copy_from_slice(&[24, 24, 28, 255]);
+            }
+        }
+        assert_eq!(packed_offset, assets.metadata.total_spiral_pixels * 3);
+
+        let mut recon_png = Vec::new();
+        PngEncoder::new(&mut recon_png)
+            .write_image(&recon, 576, 576, ExtendedColorType::Rgba8)
+            .unwrap();
+        let decoded = record_decode::decode_record_png(&recon_png).unwrap();
+        assert_eq!(decoded.record_profile, original.record_profile);
+        assert_eq!(decoded.chunk_stream.bytes, original.chunk_stream.bytes);
     }
 }

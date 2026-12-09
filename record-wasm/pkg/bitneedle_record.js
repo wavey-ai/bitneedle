@@ -44,6 +44,59 @@ export class WasmLabelThumbnail {
 }
 if (Symbol.dispose) WasmLabelThumbnail.prototype[Symbol.dispose] = WasmLabelThumbnail.prototype.free;
 
+export class WasmPackedOrdinalAssets {
+    static __wrap(ptr) {
+        const obj = Object.create(WasmPackedOrdinalAssets.prototype);
+        obj.__wbg_ptr = ptr;
+        WasmPackedOrdinalAssetsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        WasmPackedOrdinalAssetsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_wasmpackedordinalassets_free(ptr, 0);
+    }
+    /**
+     * @returns {string}
+     */
+    metadataJson() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.wasmpackedordinalassets_metadataJson(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    spiralMaskPng() {
+        const ret = wasm.wasmpackedordinalassets_spiralMaskPng(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    spiralPackedPng() {
+        const ret = wasm.wasmpackedordinalassets_spiralPackedPng(this.__wbg_ptr);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+}
+if (Symbol.dispose) WasmPackedOrdinalAssets.prototype[Symbol.dispose] = WasmPackedOrdinalAssets.prototype.free;
+
 export class WasmPayloadDecodeResult {
     static __wrap(ptr) {
         const obj = Object.create(WasmPayloadDecodeResult.prototype);
@@ -586,6 +639,20 @@ export function extractLabelThumbnail(png_bytes, record_profile) {
 
 /**
  * @param {Uint8Array} png_bytes
+ * @returns {WasmPackedOrdinalAssets}
+ */
+export function extractPackedOrdinalAssets(png_bytes) {
+    const ptr0 = passArray8ToWasm0(png_bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.extractPackedOrdinalAssets(ptr0, len0);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return WasmPackedOrdinalAssets.__wrap(ret[0]);
+}
+
+/**
+ * @param {Uint8Array} png_bytes
  * @returns {string}
  */
 export function inferRecordProfileFromPng(png_bytes) {
@@ -824,6 +891,9 @@ function __wbg_get_imports() {
 const WasmLabelThumbnailFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmlabelthumbnail_free(ptr, 1));
+const WasmPackedOrdinalAssetsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_wasmpackedordinalassets_free(ptr, 1));
 const WasmPayloadDecodeResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_wasmpayloaddecoderesult_free(ptr, 1));

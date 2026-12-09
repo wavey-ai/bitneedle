@@ -9,6 +9,15 @@ export class WasmLabelThumbnail {
     mime(): string;
 }
 
+export class WasmPackedOrdinalAssets {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    metadataJson(): string;
+    spiralMaskPng(): Uint8Array;
+    spiralPackedPng(): Uint8Array;
+}
+
 export class WasmPayloadDecodeResult {
     private constructor();
     free(): void;
@@ -78,6 +87,8 @@ export function extractBitneedlePackageSection(package_bytes: Uint8Array, sectio
 
 export function extractLabelThumbnail(png_bytes: Uint8Array, record_profile?: string | null): WasmLabelThumbnail;
 
+export function extractPackedOrdinalAssets(png_bytes: Uint8Array): WasmPackedOrdinalAssets;
+
 export function inferRecordProfileFromPng(png_bytes: Uint8Array): string;
 
 export function initPanicHook(): void;
@@ -106,6 +117,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_wasmlabelthumbnail_free: (a: number, b: number) => void;
+    readonly __wbg_wasmpackedordinalassets_free: (a: number, b: number) => void;
     readonly __wbg_wasmpayloaddecoderesult_free: (a: number, b: number) => void;
     readonly buildEcdcProgrammeJson: (a: number, b: number) => [number, number, number, number];
     readonly buildFixedContextSegmentPlanJson: (a: number, b: number) => [number, number, number, number];
@@ -128,6 +140,7 @@ export interface InitOutput {
     readonly encryptCacheEntry: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly extractBitneedlePackageSection: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly extractLabelThumbnail: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly extractPackedOrdinalAssets: (a: number, b: number) => [number, number, number];
     readonly inferRecordProfileFromPng: (a: number, b: number) => [number, number, number, number];
     readonly initPanicHook: () => void;
     readonly inspectBitneedlePackageJson: (a: number, b: number) => [number, number, number, number];
@@ -139,6 +152,9 @@ export interface InitOutput {
     readonly validateSidecarContainer: (a: number, b: number) => [number, number, number, number];
     readonly wasmlabelthumbnail_bytes: (a: number) => [number, number];
     readonly wasmlabelthumbnail_mime: (a: number) => [number, number];
+    readonly wasmpackedordinalassets_metadataJson: (a: number) => [number, number];
+    readonly wasmpackedordinalassets_spiralMaskPng: (a: number) => [number, number];
+    readonly wasmpackedordinalassets_spiralPackedPng: (a: number) => [number, number];
     readonly wasmpayloaddecoderesult_chunkStreamBytes: (a: number) => [number, number];
     readonly wasmpayloaddecoderesult_metadataJson: (a: number) => [number, number];
     readonly wasmpayloaddecoderesult_payloadBytes: (a: number) => [number, number];
