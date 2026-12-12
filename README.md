@@ -35,7 +35,7 @@ The current standalone format (`draft-07`) moves everything into the image itsel
       <td align="left" valign="top">
         <strong>Track:</strong> <em>Westside</em> (Lori Asha)<br />
         <strong>Format:</strong> <code>576×576</code> raw RGB track-map; external wrapper<br />
-        <strong>Design:</strong> Styled after a vintage Beatles Advance Copy<br />
+        <strong>Design:</strong> 1960s UK "Red A" white-label advance pressing<br />
         <strong>Edition:</strong> 23 June 2024 · block <code>849,187</code> · <code>#71,847,905</code>
       </td>
       <td align="left" valign="top">
