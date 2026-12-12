@@ -1,6 +1,6 @@
 # Bitneedle
 
-Bitneedle stores audio inside a lossless `576 × 576` RGBA image shaped like a vinyl record. A decoder traces the groove pixels from the outer rim to the centre and recovers the audio stream from the image alone.
+Bitneedle cuts a virtual vinyl record to exact RIAA and IEC 60098 geometry inside a lossless `576 × 576` RGBA image. Every physical band scales to real pressing dimensions: outer rim, lead-in, programme spiral, silent groove, run-out, finishing groove, label, and spindle hole. A decoder traces that groove from rim to centre and plays the audio directly from the pixels alone.
 
 Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
