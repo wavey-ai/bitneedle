@@ -22,3 +22,4 @@ wasm/
 # `cargo test -p test-spin -- --ignored write_a_fixture_record` writes
 # fixture-record.png, a real pressed record, for driving the apps by hand.
 /*.png
+target-drm-worker/

@@ -14,6 +14,7 @@ members = [
   "record-render",
   "record-verify",
   "record-sidecar",
+  "record-drm",
   "test-spin",
   "record-wasm",
   "record-cut-wasm",
