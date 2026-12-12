@@ -35,11 +35,13 @@ The current standalone format (`draft-07`) moves everything into the image itsel
       <td align="left" valign="top">
         <strong>Track:</strong> <em>Westside</em> (Lori Asha)<br />
         <strong>Format:</strong> <code>576×576</code> raw RGB track-map; external wrapper<br />
+        <strong>Design:</strong> Styled after a vintage Beatles Advance Copy<br />
         <strong>Edition:</strong> 23 June 2024 · block <code>849,187</code> · <code>#71,847,905</code>
       </td>
       <td align="left" valign="top">
         <strong>Track:</strong> <em>Compensate</em> (Lori Asha)<br />
         <strong>Format:</strong> Standalone <code>toned-v3</code> picture-matched 7-inch <code>single45</code><br />
+        <strong>Design:</strong> Full-bleed picture disc with colour-matched groove<br />
         <strong>Geometry:</strong> RIAA/IEC lead-in, programme, silent groove, run-out, finish, UK spindle
       </td>
     </tr>
