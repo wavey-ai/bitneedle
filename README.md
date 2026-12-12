@@ -4,6 +4,30 @@ Bitneedle stores audio inside a lossless `576 × 576` RGBA image shaped like a v
 
 Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
+## How the Format Evolved
+
+Bitneedle began in June 2024 as a way to inscribe a musical release directly on Bitcoin without off-chain audio links. The first editions packed EnCodec 48 kHz audio into raw RGB track-map PNGs and relied on an external recursive browser runtime to plot the spiral, composite label artwork, and supply metadata.
+
+The current standalone format (`draft-07`) moves everything into the image itself so a single picture record plays with no wrapper or external files:
+
+* **Self-describing header (`BRD1`):** Disc profile, spiral pitch, stream length, display metadata, and release commitments sit inside the lead-in and run-out grooves.
+* **Multi-track framed audio (`BRS1`):** CRC-checked audio chunks, track tables, and inter-track gaps (`GAP1`) follow RIAA and IEC 60098 vinyl geometry across four disc sizes.
+* **Picture-matched grooves (`toned-v3`):** Continuous colour fields with causal blue-noise feedback blend the data groove directly into full-bleed record photography.
+* **Post-press sidecars and Tape DRM (`BSC1` / `BTD1`):** Free groove bands carry replaceable edition metadata and optional quantum-safe key capsules so shared images play the open groove while lossless masters stay device-locked.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha — Westside (2024 Bitcoin Edition, 576x576, block 849,187, inscription #71,847,905)" width="340" /><br />
+      <sub><strong>2024 Bitcoin Edition (576×576):</strong> <em>Westside</em> — raw RGB track-map inscribed 23 June 2024 (block 849,187, #71,847,905).</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha — Compensate — Bitneedle draft-07 toned-v3 7-inch single45 picture record" width="340" /><br />
+      <sub><strong>Current format (<code>draft-07</code>):</strong> <em>Compensate</em> — standalone <code>toned-v3</code> 7-inch <code>single45</code> with RIAA/IEC lead-in, programme, silent groove, run-out, finishing groove, and UK 7-inch spindle geometry.</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## Specifications and Documentation
@@ -25,12 +49,12 @@ Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
 ## Format Layers
 
-A Bitneedle record is a `576 × 576` lossless RGBA image built from four composable binary layers (transportable prior to rendering inside an optional [`BPK1`](record-package/README.md) container):
+A Bitneedle record is a `576 × 576` lossless RGBA image built from four binary layers (transportable prior to rendering inside an optional [`BPK1`](record-package/README.md) container):
 
 * **`BRD1` (Record Descriptor):** Geometry, spiral pitch (`b_value`), `BRS1` byte length, payload encoding mode, release metadata (title, artist, label, catalogue number, copyright, credits, URL), `toned-v3` tone-field map, signed-release references, and optional sidecar pointer. Written in the **lead-in** band and overflow **run-out / finishing groove** using `2-2-2` RGB-LSB coding (6 bits/pixel). See [`record-descriptor`](record-descriptor/README.md).
 * **`BRS1` (Record Stream):** CRC-protected audio chunks (`ECDC`, `MOSSNANO`, `GAP1`), track tables, and optional ChaCha20-Poly1305 encryption. Written along the **programme** spiral (Archimedean or vari-pitch) in 24-bit RGB (`rgb`), `toned-v1`, or `toned-v3` (16–20 bits/pixel). See [`record-core`](record-core/README.md) and [`record-cut`](record-cut/README.md).
 * **`BSC1` (Sidecar, optional):** Post-press auxiliary container stored in free carrier bands (`silent_groove`, `trailer`, `leadIn`, `intergroove`, `label`) with replaceable attestation. See [`record-sidecar`](record-sidecar/README.md).
-* **`BTD1` / `BTE1` (Quantum-Safe Lossless Tape DRM, optional):** Keeps `BRS1` completely open for viral offline sharing while sealing the 24-bit lossless master (`BTE1`) under a 256-bit `TCK` wrapped inside `BSC1` (`BTD1`) to the buyer's full 1,216-byte **X-Wing (`X25519 + ML-KEM-768`)** public key. Supports up-to-`N` device transfers via server re-encapsulation. See [`docs/TAPE_DRM_SPECIFICATION.md`](docs/TAPE_DRM_SPECIFICATION.md) and [`record-drm`](record-drm/README.md).
+* **`BTD1` / `BTE1` (Quantum-Safe Lossless Tape DRM, optional):** Keeps `BRS1` open for viral offline sharing while sealing the 24-bit lossless master (`BTE1`) under a 256-bit `TCK` wrapped inside `BSC1` (`BTD1`) to the buyer's full 1,216-byte **X-Wing (`X25519 + ML-KEM-768`)** public key. Supports up-to-`N` device transfers via server re-encapsulation. See [`docs/TAPE_DRM_SPECIFICATION.md`](docs/TAPE_DRM_SPECIFICATION.md) and [`record-drm`](record-drm/README.md).
 
 ---
 
@@ -99,43 +123,6 @@ Two post-press extensions sit outside the core release signature:
 
 ---
 
-## History: *Sugar Free* on Bitcoin (June–July 2024)
-
-Bitneedle started in June 2024 to store a musical release directly on Bitcoin without off-chain audio links. Between 23 June and 15 July 2024, UK artist **Lori Asha** inscribed ***Sugar Free — Bitcoin Editions*** as eight 45 rpm singles using EnCodec 48 kHz compression packed into RGB track-map PNGs and rendered in-browser by a shared recursive Ordinals runtime.
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha — Westside (2024 Bitcoin Edition, 576x576, block 849,187, inscription #71,847,905)" width="340" /><br />
-      <sub><strong>2024 Bitcoin Edition (576×576):</strong> <em>Westside</em> — inscribed 23 June 2024 (block 849,187, #71,847,905).</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha — Compensate — Bitneedle draft-07 toned-v3 7-inch single45 picture record" width="340" /><br />
-      <sub><strong>Current format (<code>draft-07</code>):</strong> <em>Compensate</em> — <code>toned-v3</code> picture-matched 7-inch <code>single45</code> with RIAA/IEC lead-in, programme, silent groove, run-out, finishing groove, and UK 7-inch spindle geometry.</sub>
-    </td>
-  </tr>
-</table>
-
-<details>
-<summary>On-chain inscription log (June–July 2024)</summary>
-
-| # | Track | Duration | Track-Map Inscription (UTC) | Block | Wrapper Inscription (UTC) | Block |
-|---:|---|---:|---|---:|---|---:|
-| 1 | **Westside** | 3:29 | `#71,847,905` · 2024-06-23 19:18:41 | 849,187 | `#72,221,443` · 2024-07-02 00:06:42 | 850,303 |
-| 2 | **There Is A Light** | 3:49 | `#71,858,041` · 2024-06-24 03:50:40 | 849,244 | `#72,222,084` · 2024-07-02 00:22:53 | 850,305 |
-| 3 | **Sugar Free** | 2:46 | `#71,865,362` · 2024-06-24 19:41:36 | 849,346 | `#72,222,092` · 2024-07-02 00:22:53 | 850,305 |
-| 4 | **As It Seems** | 2:53 | `#71,867,558` · 2024-06-25 01:09:54 | 849,379 | `#72,222,093` · 2024-07-02 00:22:53 | 850,305 |
-| 5 | **Pray For Me** | 4:07 | `#72,040,280` · 2024-06-29 21:41:09 | 850,019 | `#72,222,088` · 2024-07-02 00:22:53 | 850,305 |
-| 6 | **I Want Her** | 2:28 | `#72,197,555` · 2024-07-01 17:42:36 | 850,267 | `#72,222,083` · 2024-07-02 00:22:53 | 850,305 |
-| 7 | **After Dark** | 3:19 | `#72,224,064` · 2024-07-02 01:08:40 | 850,308 | `#72,226,250` · 2024-07-02 01:31:36 | 850,311 |
-| 8 | **1976** | 3:48 | `#72,540,718` · 2024-07-14 17:16:15 | 852,161 | `#72,563,648` · 2024-07-15 03:15:36 | 852,241 |
-
-</details>
-
-See the full eight-single archive: [**Lori Asha — Sugar Free — Bitcoin Editions**](https://nft.loriasha.xyz/) ([concept notes](https://test.loriasha.xyz/concept/) · [jukebox](https://test.loriasha.xyz/)).
-
----
-
 ## Workspace Crates and Licensing
 
 This repository is **source-available, not open-source**, under the **Wavey Artist Source Licence** ([`LICENSE`](LICENSE) / [`LICENSE-ARTIST`](LICENSE-ARTIST)). Qualifying Artists and Artist Entities may use these crates free of charge to create, play, distribute, and sell their own records. Record labels, platforms, technology providers, and other commercial users require a separate written licence (`label@yl.vin`; see Section 15 of [`LICENSE`](LICENSE)).
@@ -163,3 +150,25 @@ This repository is **source-available, not open-source**, under the **Wavey Arti
 | [`record-cut-wasm`](record-cut-wasm/README.md) | Wavey Artist Source Licence | WebAssembly facade for record rendering, programme assembly, and label profiles. |
 | [`bitneedle-id`](bitneedle-id) | CC0-1.0 | Typed prefixed ULID identifiers (no patent grant). |
 | [`ordinals`](ordinals/README.md) | Wavey Artist Source Licence | Browser recursive Bitcoin Ordinals record renderer (`record-core` spiral parity). |
+
+---
+
+## 2024 Bitcoin Ordinals Archive
+
+Between 23 June and 15 July 2024, UK artist **Lori Asha** inscribed the first eight Bitneedle singles on Bitcoin as ***Sugar Free — Bitcoin Editions*** ([gallery](https://nft.loriasha.xyz/) · [concept notes](https://test.loriasha.xyz/concept/) · [jukebox](https://test.loriasha.xyz/)).
+
+<details>
+<summary>On-chain inscription log (June–July 2024)</summary>
+
+| # | Track | Duration | Track-Map Inscription (UTC) | Block | Wrapper Inscription (UTC) | Block |
+|---:|---|---:|---|---:|---|---:|
+| 1 | **Westside** | 3:29 | `#71,847,905` · 2024-06-23 19:18:41 | 849,187 | `#72,221,443` · 2024-07-02 00:06:42 | 850,303 |
+| 2 | **There Is A Light** | 3:49 | `#71,858,041` · 2024-06-24 03:50:40 | 849,244 | `#72,222,084` · 2024-07-02 00:22:53 | 850,305 |
+| 3 | **Sugar Free** | 2:46 | `#71,865,362` · 2024-06-24 19:41:36 | 849,346 | `#72,222,092` · 2024-07-02 00:22:53 | 850,305 |
+| 4 | **As It Seems** | 2:53 | `#71,867,558` · 2024-06-25 01:09:54 | 849,379 | `#72,222,093` · 2024-07-02 00:22:53 | 850,305 |
+| 5 | **Pray For Me** | 4:07 | `#72,040,280` · 2024-06-29 21:41:09 | 850,019 | `#72,222,088` · 2024-07-02 00:22:53 | 850,305 |
+| 6 | **I Want Her** | 2:28 | `#72,197,555` · 2024-07-01 17:42:36 | 850,267 | `#72,222,083` · 2024-07-02 00:22:53 | 850,305 |
+| 7 | **After Dark** | 3:19 | `#72,224,064` · 2024-07-02 01:08:40 | 850,308 | `#72,226,250` · 2024-07-02 01:31:36 | 850,311 |
+| 8 | **1976** | 3:48 | `#72,540,718` · 2024-07-14 17:16:15 | 852,161 | `#72,563,648` · 2024-07-15 03:15:36 | 852,241 |
+
+</details>
