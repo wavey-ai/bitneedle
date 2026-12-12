@@ -117,8 +117,8 @@ Bitneedle started in June 2024 to store a musical release directly on Bitcoin wi
       <sub><strong>2024 Bitcoin Edition (576×576):</strong> <em>Westside</em> — inscribed 23 June 2024 (block 849,187, #71,847,905).</sub>
     </td>
     <td align="center" width="50%">
-      <img src="goldenfiles/records/lori-asha-westside-single45-hq/lori-asha-westside-single45-hq.record.png" alt="Bitneedle draft-07 single45 record of Westside" width="340" /><br />
-      <sub><strong>Current format (<code>draft-07</code>):</strong> <em>Westside</em> cut as a standalone <code>BRD1</code>/<code>BRS1</code> 7-inch <code>single45</code>.</sub>
+      <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha — Compensate — Bitneedle draft-07 toned-v3 7-inch single45 picture record" width="340" /><br />
+      <sub><strong>Current format (<code>draft-07</code>):</strong> <em>Compensate</em> — <code>toned-v3</code> picture-matched 7-inch <code>single45</code> with RIAA/IEC lead-in, programme, silent groove, run-out, finishing groove, and UK 7-inch spindle geometry.</sub>
     </td>
   </tr>
 </table>
