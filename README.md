@@ -4,13 +4,6 @@ Bitneedle stores audio inside a lossless `576 × 576` RGBA image shaped like a v
 
 Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
-<p align="center">
-  <img src="docs/assets/nft-loriasha-gallery-records.jpg" alt="Lori Asha — Sugar Free — Bitcoin Editions gallery (nft.loriasha.xyz), eight 45 rpm singles rendered from Bitcoin Ordinals inscriptions (June–July 2024)" width="100%" />
-</p>
-<p align="center">
-  <em><strong>Lori Asha — Sugar Free — Bitcoin Editions</strong> (<a href="https://nft.loriasha.xyz/">nft.loriasha.xyz</a> · <a href="https://test.loriasha.xyz/concept/">concept notes</a> · <a href="https://test.loriasha.xyz/">jukebox</a>). Eight 45 rpm singles rendered from June–July 2024 Bitcoin Ordinals inscriptions.</em>
-</p>
-
 ---
 
 ## Specifications and Documentation
@@ -124,11 +117,7 @@ Bitneedle started in June 2024 to store a musical release directly on Bitcoin wi
 </table>
 
 <details>
-<summary>View the 2024 Bitcoin Editions in their sleeves and full on-chain inscription log</summary>
-
-<p align="center">
-  <img src="docs/assets/nft-loriasha-gallery-sleeves.jpg" alt="Lori Asha — Sugar Free — Bitcoin Editions in paper sleeves" width="100%" />
-</p>
+<summary>On-chain inscription log (June–July 2024)</summary>
 
 | # | Track | Duration | Track-Map Inscription (UTC) | Block | Wrapper Inscription (UTC) | Block |
 |---:|---|---:|---|---:|---|---:|
@@ -141,9 +130,9 @@ Bitneedle started in June 2024 to store a musical release directly on Bitcoin wi
 | 7 | **After Dark** | 3:19 | `#72,224,064` · 2024-07-02 01:08:40 | 850,308 | `#72,226,250` · 2024-07-02 01:31:36 | 850,311 |
 | 8 | **1976** | 3:48 | `#72,540,718` · 2024-07-14 17:16:15 | 852,161 | `#72,563,648` · 2024-07-15 03:15:36 | 852,241 |
 
-Full inscription IDs, satoshi fees, and shared runtime assets are listed on the [Concept Notes](https://test.loriasha.xyz/concept/) page and in the [Bitcoin Editions gallery](https://nft.loriasha.xyz/).
-
 </details>
+
+See the full eight-single archive: [**Lori Asha — Sugar Free — Bitcoin Editions**](https://nft.loriasha.xyz/) ([concept notes](https://test.loriasha.xyz/concept/) · [jukebox](https://test.loriasha.xyz/)).
 
 ---
 
