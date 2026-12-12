@@ -6,7 +6,7 @@ Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
 ## How the Format Evolved
 
-Bitneedle began in June 2024 as a way to inscribe a musical release directly on Bitcoin without off-chain audio links. The first editions packed EnCodec 48 kHz audio into raw RGB track-map PNGs and relied on an external recursive browser runtime to plot the spiral, composite label artwork, and supply metadata.
+Bitneedle began in June 2024 with a secret Bitcoin drop: **Lori Asha** inscribed ***Sugar Free — Bitcoin Editions***, the first EP ever released on Bitcoin, with lead single *Westside* landing on-chain on **23 June 2024** — one month before its **22 July 2024** DSP release. Those first editions packed EnCodec 48 kHz audio into raw RGB track-map PNGs with no off-chain audio links, using a shared recursive browser runtime to plot the spiral, composite label artwork, and supply metadata.
 
 The current standalone format (`draft-07`) moves everything into the image itself so a single picture record plays with no wrapper or external files:
 
@@ -36,7 +36,7 @@ The current standalone format (`draft-07`) moves everything into the image itsel
         <strong>Track:</strong> <em>Westside</em> (Lori Asha)<br />
         <strong>Format:</strong> <code>576×576</code> raw RGB track-map; external wrapper<br />
         <strong>Design:</strong> 1960s UK "Red A" white-label advance pressing<br />
-        <strong>Edition:</strong> 23 June 2024 · block <code>849,187</code> · <code>#71,847,905</code>
+        <strong>Edition:</strong> Secret Bitcoin drop · 23 June 2024 (1 month before its 22 July 2024 DSP release) · block <code>849,187</code> · <code>#71,847,905</code>
       </td>
       <td align="left" valign="top">
         <strong>Track:</strong> <em>Compensate</em> (Lori Asha)<br />
@@ -175,7 +175,7 @@ This repository is **source-available, not open-source**, under the **Wavey Arti
 
 ## 2024 Bitcoin Ordinals Archive
 
-Between 23 June and 15 July 2024, UK artist **Lori Asha** inscribed the first eight Bitneedle singles on Bitcoin as ***Sugar Free — Bitcoin Editions*** ([gallery](https://nft.loriasha.xyz/) · [concept notes](https://test.loriasha.xyz/concept/) · [jukebox](https://test.loriasha.xyz/)).
+Between 23 June and 15 July 2024, UK artist **Lori Asha** secretly dropped the first EP ever inscribed on Bitcoin as eight Bitneedle 45 rpm singles — ***Sugar Free — Bitcoin Editions*** ([gallery](https://nft.loriasha.xyz/) · [concept notes](https://test.loriasha.xyz/concept/) · [jukebox](https://test.loriasha.xyz/)), opening with *Westside* one month ahead of its 22 July 2024 DSP release.
 
 <details>
 <summary>On-chain inscription log (June–July 2024)</summary>
