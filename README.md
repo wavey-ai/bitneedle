@@ -16,16 +16,34 @@ The current standalone format (`draft-07`) moves everything into the image itsel
 * **Post-press sidecars and Tape DRM (`BSC1` / `BTD1`):** Free groove bands carry replaceable edition metadata and optional quantum-safe key capsules so shared images play the open groove while lossless masters stay device-locked.
 
 <table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha — Westside (2024 Bitcoin Edition, 576x576, block 849,187, inscription #71,847,905)" width="340" /><br />
-      <sub><strong>2024 Bitcoin Edition (576×576):</strong> <em>Westside</em> — raw RGB track-map inscribed 23 June 2024 (block 849,187, #71,847,905).</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha — Compensate — Bitneedle draft-07 toned-v3 7-inch single45 picture record" width="340" /><br />
-      <sub><strong>Current format (<code>draft-07</code>):</strong> <em>Compensate</em> — standalone <code>toned-v3</code> 7-inch <code>single45</code> with RIAA/IEC lead-in, programme, silent groove, run-out, finishing groove, and UK 7-inch spindle geometry.</sub>
-    </td>
-  </tr>
+  <thead>
+    <tr>
+      <th align="center" width="50%">2024 · Bitcoin Edition</th>
+      <th align="center" width="50%">Current format (<code>draft-07</code>)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center" valign="middle" width="50%">
+        <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha — Westside (2024 Bitcoin Edition)" width="340" height="340" />
+      </td>
+      <td align="center" valign="middle" width="50%">
+        <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha — Compensate (draft-07 toned-v3 7-inch single45)" width="340" height="340" />
+      </td>
+    </tr>
+    <tr>
+      <td align="left" valign="top">
+        <strong>Track:</strong> <em>Westside</em> (Lori Asha)<br />
+        <strong>Format:</strong> <code>576×576</code> raw RGB track-map; external wrapper<br />
+        <strong>Edition:</strong> 23 June 2024 · block <code>849,187</code> · <code>#71,847,905</code>
+      </td>
+      <td align="left" valign="top">
+        <strong>Track:</strong> <em>Compensate</em> (Lori Asha)<br />
+        <strong>Format:</strong> Standalone <code>toned-v3</code> picture-matched 7-inch <code>single45</code><br />
+        <strong>Geometry:</strong> RIAA/IEC lead-in, programme, silent groove, run-out, finish, UK spindle
+      </td>
+    </tr>
+  </tbody>
 </table>
 
 ---
