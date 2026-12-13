@@ -10,7 +10,7 @@ export class WasmRenderResult {
     pngBytes(): Uint8Array;
 }
 
-export function buildBitneedlePackage(brd1_bytes: Uint8Array, brs1_bytes: Uint8Array, bsc1_bytes: Uint8Array): Uint8Array;
+export function buildBitneedlePackage(wvr1_bytes: Uint8Array, wva1_bytes: Uint8Array, wvs1_bytes: Uint8Array): Uint8Array;
 
 export function buildPackageCoverItemJson(avif_bytes: Uint8Array): string;
 
@@ -25,6 +25,8 @@ export function buildPackagePhotoItemJson(options_json: string, avif_bytes: Uint
 export function buildPackageSidecarRenderOptionsJson(options_json: string): string;
 
 export function buildSidecarContainer(items_json: string): Uint8Array;
+
+export function buildWaveyPackageFromPng(png_bytes: Uint8Array, include_artwork_base: boolean): Uint8Array;
 
 export function estimateRecordPngSidecarCapacityJson(png_bytes: Uint8Array, record_profile?: string | null): string;
 
@@ -109,6 +111,7 @@ export interface InitOutput {
     readonly buildPackagePhotoItemJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly buildPackageSidecarRenderOptionsJson: (a: number, b: number) => [number, number, number, number];
     readonly buildSidecarContainer: (a: number, b: number) => [number, number, number, number];
+    readonly buildWaveyPackageFromPng: (a: number, b: number, c: number) => [number, number, number, number];
     readonly estimateRecordPngSidecarCapacityJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly extractBitneedlePackageSection: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly inspectBitneedlePackageJson: (a: number, b: number) => [number, number, number, number];

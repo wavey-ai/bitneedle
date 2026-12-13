@@ -10,6 +10,7 @@ export const buildPackageMetadataItemsJson: (a: number, b: number) => [number, n
 export const buildPackagePhotoItemJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const buildPackageSidecarRenderOptionsJson: (a: number, b: number) => [number, number, number, number];
 export const buildSidecarContainer: (a: number, b: number) => [number, number, number, number];
+export const buildWaveyPackageFromPng: (a: number, b: number, c: number) => [number, number, number, number];
 export const estimateRecordPngSidecarCapacityJson: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const extractBitneedlePackageSection: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const inspectBitneedlePackageJson: (a: number, b: number) => [number, number, number, number];

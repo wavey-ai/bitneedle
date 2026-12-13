@@ -60,17 +60,17 @@ export class WasmRenderResult {
 if (Symbol.dispose) WasmRenderResult.prototype[Symbol.dispose] = WasmRenderResult.prototype.free;
 
 /**
- * @param {Uint8Array} brd1_bytes
- * @param {Uint8Array} brs1_bytes
- * @param {Uint8Array} bsc1_bytes
+ * @param {Uint8Array} wvr1_bytes
+ * @param {Uint8Array} wva1_bytes
+ * @param {Uint8Array} wvs1_bytes
  * @returns {Uint8Array}
  */
-export function buildBitneedlePackage(brd1_bytes, brs1_bytes, bsc1_bytes) {
-    const ptr0 = passArray8ToWasm0(brd1_bytes, wasm.__wbindgen_malloc);
+export function buildBitneedlePackage(wvr1_bytes, wva1_bytes, wvs1_bytes) {
+    const ptr0 = passArray8ToWasm0(wvr1_bytes, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
-    const ptr1 = passArray8ToWasm0(brs1_bytes, wasm.__wbindgen_malloc);
+    const ptr1 = passArray8ToWasm0(wva1_bytes, wasm.__wbindgen_malloc);
     const len1 = WASM_VECTOR_LEN;
-    const ptr2 = passArray8ToWasm0(bsc1_bytes, wasm.__wbindgen_malloc);
+    const ptr2 = passArray8ToWasm0(wvs1_bytes, wasm.__wbindgen_malloc);
     const len2 = WASM_VECTOR_LEN;
     const ret = wasm.buildBitneedlePackage(ptr0, len0, ptr1, len1, ptr2, len2);
     if (ret[3]) {
@@ -227,6 +227,23 @@ export function buildSidecarContainer(items_json) {
     const ptr0 = passStringToWasm0(items_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.buildSidecarContainer(ptr0, len0);
+    if (ret[3]) {
+        throw takeFromExternrefTable0(ret[2]);
+    }
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
+ * @param {Uint8Array} png_bytes
+ * @param {boolean} include_artwork_base
+ * @returns {Uint8Array}
+ */
+export function buildWaveyPackageFromPng(png_bytes, include_artwork_base) {
+    const ptr0 = passArray8ToWasm0(png_bytes, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.buildWaveyPackageFromPng(ptr0, len0, include_artwork_base);
     if (ret[3]) {
         throw takeFromExternrefTable0(ret[2]);
     }
@@ -862,33 +879,33 @@ export function visibleSpiralTurns(record_profile, b_value) {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
-        __wbg___wbindgen_throw_5d9e815e6fdf150f: function(arg0, arg1) {
+        __wbg___wbindgen_throw_41e9ee4f547fc59a: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_from_a39669ce566077da: function(arg0) {
+        __wbg_from_296ca31f8d0f1c52: function(arg0) {
             const ret = Array.from(arg0);
             return ret;
         },
-        __wbg_get_unchecked_363572bdd397d473: function(arg0, arg1) {
+        __wbg_get_unchecked_288889d017702237: function(arg0, arg1) {
             const ret = arg0[arg1 >>> 0];
             return ret;
         },
-        __wbg_length_31bdaf014f5fbde2: function(arg0) {
+        __wbg_length_7f3c00c40364105e: function(arg0) {
             const ret = arg0.length;
             return ret;
         },
-        __wbg_length_4e1adc0d42e23620: function(arg0) {
+        __wbg_length_d4bdea10311bd9cf: function(arg0) {
             const ret = arg0.length;
             return ret;
         },
-        __wbg_log_363d83b9114c8831: function(arg0) {
+        __wbg_log_17c30ef363c61cf4: function(arg0) {
             console.log(arg0);
         },
-        __wbg_new_1da3429bc3c4541c: function(arg0) {
+        __wbg_new_1dbf7428bba60a42: function(arg0) {
             const ret = new Uint8Array(arg0);
             return ret;
         },
-        __wbg_prototypesetcall_ae9f5e7459250748: function(arg0, arg1, arg2) {
+        __wbg_prototypesetcall_bc27214492979395: function(arg0, arg1, arg2) {
             Uint8Array.prototype.set.call(getArrayU8FromWasm0(arg0, arg1), arg2);
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
