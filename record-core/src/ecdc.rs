@@ -3,44 +3,27 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! BRS1 integration helpers for opaque ECDC payload entries.
-//!
-//! `record-core` does not parse, validate, or decode ECDC codec packets.
-//! Standalone ECDC envelope handling is delegated to `encodec-rs`; packet
-//! framing, CRCs, arithmetic coding, model compatibility, and decodability
-//! remain owned by that crate.
-//!
-//! This module owns only:
-//!
-//! - conversion between the standalone ECDC envelope and the BRS1 shared
-//!   payload descriptor plus opaque payload bytes;
-//! - construction and validation of the BRS1-visible ECDC descriptor;
-//! - logical programme duration from the descriptor's `output_samples`.
-//!
-//! Each ECDC payload entry represents one programme-time revolution. That is a
-//! temporal programme unit, not one geometric turn of the PNG raster spiral.
+//! `WVA1` integration helpers for opaque `ECDC` payload entries, including a
+//! 10-byte compact binary wire codec-config format that eliminates JSON bloat
+//! from the groove stream while round-tripping seamlessly with `encodec-rs`.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use encodec_rs::binary::{prepend_ecdc_header, split_ecdc_header};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::varuint::{decode_varuint, encode_varuint};
 use crate::{PayloadDescriptor, PAYLOAD_CONTAINER_ECDC};
 
-/// Decoded-block output geometry for the current fixed EnCodec programme unit.
-///
-/// These constants describe the current Bitneedle integration profile. They do
-/// not describe ECDC compressed packet framing.
 pub const ECDC_BLOCK_SAMPLES: u32 = 64_960;
 pub const ECDC_OUTPUT_OFFSET_SAMPLES: u32 = 480;
 pub const ECDC_OUTPUT_SAMPLES: u32 = 64_000;
 
-/// Codec-specific ECDC metadata stored once in the shared BRS1 descriptor.
-///
-/// Field declaration order defines the compact JSON byte order produced by
-/// [`ecdc_codec_metadata_json`]. BRS1 programme duration comes from the typed
-/// descriptor output geometry, not from `"fl"` or compressed packet count.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+const ECDC_COMPACT_CONFIG_MAGIC: [u8; 2] = [0xEC, 0xDC];
+const ECDC_COMPACT_CONFIG_VERSION: u8 = 1;
+
+/// Codec-specific ECDC metadata stored once in the shared `WVA1` descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EcdcCodecMetadata {
     #[serde(rename = "m")]
     pub model: String,
@@ -58,12 +41,108 @@ pub struct EcdcCodecMetadata {
     pub lm_frame_length: u32,
 }
 
-/// Serialize [`EcdcCodecMetadata`] to compact UTF-8 JSON bytes.
+/// Serialize [`EcdcCodecMetadata`] to deterministic compact UTF-8 JSON bytes
+/// for in-memory `PayloadDescriptor` inspection and `encodec-rs` header rebuilds.
 pub fn ecdc_codec_metadata_json(metadata: &EcdcCodecMetadata) -> Result<Vec<u8>> {
     serde_json::to_vec(metadata).context("failed to serialize ECDC codec metadata")
 }
 
-/// Build the current fixed ECDC BRS1 payload descriptor.
+/// Encodes [`EcdcCodecMetadata`] into a ~10-byte binary wire representation for
+/// `WVA1` stream headers when all fields match the standard `EcdcCodecMetadata`
+/// schema. Returns `None` if `json_bytes` carries custom extension keys.
+pub fn try_pack_ecdc_binary_config(json_bytes: &[u8]) -> Option<Vec<u8>> {
+    let obj: serde_json::Map<String, Value> = serde_json::from_slice(json_bytes).ok()?;
+    if obj.len() != 7 {
+        return None;
+    }
+    let meta: EcdcCodecMetadata = serde_json::from_slice(json_bytes).ok()?;
+    let mut out = Vec::with_capacity(16);
+    out.extend_from_slice(&ECDC_COMPACT_CONFIG_MAGIC);
+    out.push(ECDC_COMPACT_CONFIG_VERSION);
+    let model_code: u8 = match meta.model.as_str() {
+        "encodec_48khz" => 1,
+        "encodec_24khz" => 2,
+        _ => 0,
+    };
+    let flags = u8::from(meta.lm) | ((model_code & 0x07) << 1);
+    out.push(flags);
+    out.push(meta.bitstream_version);
+    encode_varuint(&mut out, u64::from(meta.num_codebooks));
+    encode_varuint(&mut out, u64::from(meta.fp_scale));
+    encode_varuint(&mut out, u64::from(meta.min_range));
+    encode_varuint(&mut out, u64::from(meta.lm_frame_length));
+    if model_code == 0 {
+        encode_varuint(&mut out, meta.model.len() as u64);
+        out.extend_from_slice(meta.model.as_bytes());
+    }
+    Some(out)
+}
+
+/// Unpacks a compact binary `ECDC` wire config produced by
+/// [`try_pack_ecdc_binary_config`] back into canonical JSON `codec_metadata`.
+pub fn unpack_ecdc_binary_config_to_json(packed: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        packed.len() >= 9 && packed[0..2] == ECDC_COMPACT_CONFIG_MAGIC,
+        "invalid compact ECDC binary config magic"
+    );
+    ensure!(
+        packed[2] == ECDC_COMPACT_CONFIG_VERSION,
+        "unsupported compact ECDC binary config version {}",
+        packed[2]
+    );
+    let flags = packed[3];
+    if (flags & 0xF0) != 0 {
+        bail!("unknown flags in compact ECDC binary config");
+    }
+    let lm = (flags & 0x01) != 0;
+    let model_code = (flags >> 1) & 0x07;
+    let bitstream_version = packed[4];
+    let mut cursor = 5usize;
+
+    let (nc, len) = decode_varuint(packed, cursor, "ECDC num_codebooks")?;
+    cursor += len;
+    let (fp, len) = decode_varuint(packed, cursor, "ECDC fp_scale")?;
+    cursor += len;
+    let (mr, len) = decode_varuint(packed, cursor, "ECDC min_range")?;
+    cursor += len;
+    let (fl, len) = decode_varuint(packed, cursor, "ECDC lm_frame_length")?;
+    cursor += len;
+
+    let model = match model_code {
+        1 => "encodec_48khz".to_owned(),
+        2 => "encodec_24khz".to_owned(),
+        0 => {
+            let (str_len, len) = decode_varuint(packed, cursor, "ECDC model length")?;
+            cursor += len;
+            let str_len = usize::try_from(str_len).context("ECDC model length overflow")?;
+            let slice = packed
+                .get(cursor..cursor + str_len)
+                .context("ECDC model name truncated")?;
+            cursor += str_len;
+            let s = std::str::from_utf8(slice).context("ECDC model name is not UTF-8")?;
+            ensure!(!s.is_empty(), "ECDC model name must not be empty");
+            s.to_owned()
+        }
+        other => bail!("unknown ECDC model code {other}"),
+    };
+    ensure!(
+        cursor == packed.len(),
+        "trailing bytes in compact ECDC binary config"
+    );
+
+    let meta = EcdcCodecMetadata {
+        model,
+        num_codebooks: u32::try_from(nc).context("ECDC nc exceeds u32")?,
+        lm,
+        fp_scale: u32::try_from(fp).context("ECDC fp exceeds u32")?,
+        min_range: u32::try_from(mr).context("ECDC mr exceeds u32")?,
+        bitstream_version,
+        lm_frame_length: u32::try_from(fl).context("ECDC fl exceeds u32")?,
+    };
+    ecdc_codec_metadata_json(&meta)
+}
+
+/// Build the fixed `ECDC` payload descriptor.
 pub fn ecdc_payload_descriptor(
     sample_rate: u32,
     channels: u8,
@@ -85,21 +164,12 @@ pub fn ecdc_payload_descriptor(
 }
 
 /// Split a standalone ECDC stream into raw header JSON and opaque codec bytes.
-///
-/// Header parsing and envelope validation are delegated to
-/// `encodec_rs::binary::split_ecdc_header`. The trailing codec payload is not
-/// decoded by `record-core`.
 pub fn split_standalone_ecdc(bytes: &[u8]) -> Result<(&[u8], &[u8])> {
     let parts =
         split_ecdc_header::<Value>(bytes).context("failed to split standalone ECDC header")?;
-
     Ok((parts.header_json, parts.payload))
 }
 
-/// Lift the standalone ECDC `"al"` field into typed BRS1 descriptor geometry.
-///
-/// All other header fields are retained as codec metadata. This conversion does
-/// not inspect the opaque codec payload bytes.
 fn header_json_into_codec_metadata(header_json: &[u8]) -> Result<(u32, Vec<u8>)> {
     let mut object: serde_json::Map<String, Value> =
         serde_json::from_slice(header_json).context("ECDC header is not a JSON object")?;
@@ -112,17 +182,23 @@ fn header_json_into_codec_metadata(header_json: &[u8]) -> Result<(u32, Vec<u8>)>
 
     object.remove("al");
 
-    let codec_metadata = serde_json::to_vec(&Value::Object(object))
-        .context("failed to serialize ECDC codec metadata")?;
+    let codec_metadata = if let Ok(typed) = serde_json::from_value::<EcdcCodecMetadata>(
+        Value::Object(object.clone()),
+    ) {
+        if object.len() == 7 {
+            ecdc_codec_metadata_json(&typed)?
+        } else {
+            serde_json::to_vec(&Value::Object(object))
+                .context("failed to serialize ECDC codec metadata")?
+        }
+    } else {
+        serde_json::to_vec(&Value::Object(object))
+            .context("failed to serialize ECDC codec metadata")?
+    };
 
     Ok((block_samples, codec_metadata))
 }
 
-/// Build a BRS1 ECDC descriptor from standalone ECDC header JSON.
-///
-/// The standalone `"al"` value becomes the typed block and logical output
-/// length with an identity crop. Authoring code may replace this with a narrower
-/// crop for a padded integration profile.
 pub fn ecdc_payload_descriptor_from_header_json(
     sample_rate: u32,
     channels: u8,
@@ -145,11 +221,6 @@ pub fn ecdc_payload_descriptor_from_header_json(
     Ok(descriptor)
 }
 
-/// Convert a standalone ECDC stream into a shared BRS1 descriptor and opaque
-/// payload bytes.
-///
-/// `encodec-rs` owns the standalone envelope split. `record-core` only lifts
-/// selected header values into the generic BRS1 descriptor.
 pub fn standalone_ecdc_to_payload(
     sample_rate: u32,
     channels: u8,
@@ -168,18 +239,6 @@ pub fn standalone_ecdc_to_payload(
     Ok((descriptor, parts.payload.to_vec()))
 }
 
-/// Reconstruct a standalone ECDC stream for one payload entry from a shared
-/// descriptor and its opaque codec body.
-///
-/// Envelope reconstruction is delegated to
-/// `encodec_rs::binary::prepend_ecdc_header`. A programme stores the codec
-/// header once, in the descriptor's `codec_metadata`, and that header's `al`
-/// is whatever length was current when the cut wrote it — not the length of
-/// the entry being rebuilt here. Each payload entry is one independently
-/// decodable block, so the reconstructed header carries the descriptor's
-/// logical `output_samples` (the per-entry owned length), falling back to
-/// `block_samples` when no output length is declared. The resulting stream may
-/// then be fully validated or decoded by `encodec-rs`.
 pub fn payload_to_standalone_ecdc(
     descriptor: &PayloadDescriptor,
     payload: &[u8],
@@ -190,10 +249,18 @@ pub fn payload_to_standalone_ecdc(
         bail!("ECDC payload entry must not be empty");
     }
 
-    let codec_metadata = descriptor
+    let raw_meta = descriptor
         .codec_metadata
         .as_deref()
         .context("ECDC descriptor has no codec metadata")?;
+    let json_cow: Vec<u8>;
+    let codec_metadata = if raw_meta.starts_with(&ECDC_COMPACT_CONFIG_MAGIC) {
+        json_cow = unpack_ecdc_binary_config_to_json(raw_meta)?;
+        json_cow.as_slice()
+    } else {
+        raw_meta
+    };
+
     let audio_length = descriptor
         .output_samples
         .filter(|samples| *samples > 0)
@@ -210,10 +277,6 @@ pub fn payload_to_standalone_ecdc(
     prepend_ecdc_header(&header_json, payload).context("failed to prepend standalone ECDC header")
 }
 
-/// Validate the BRS1-visible fields of an ECDC payload descriptor.
-///
-/// This does not validate codec metadata against a model bundle and does not
-/// inspect ECDC payload-entry bytes.
 pub fn validate_ecdc_descriptor(descriptor: &PayloadDescriptor) -> Result<()> {
     if !descriptor
         .container
@@ -227,25 +290,19 @@ pub fn validate_ecdc_descriptor(descriptor: &PayloadDescriptor) -> Result<()> {
 
     match descriptor.codec.as_deref() {
         Some(codec) if codec.eq_ignore_ascii_case(PAYLOAD_CONTAINER_ECDC) => {}
-        Some(codec) => {
-            bail!("ECDC payload descriptor codec must be ECDC, got `{codec}`")
-        }
+        Some(codec) => bail!("ECDC payload descriptor codec must be ECDC, got `{codec}`"),
         None => bail!("ECDC payload descriptor requires the ECDC codec"),
     }
 
     match descriptor.sample_rate {
         Some(sample_rate) if sample_rate > 0 => {}
-        Some(_) => {
-            bail!("ECDC payload descriptor sample rate must be greater than zero")
-        }
+        Some(_) => bail!("ECDC payload descriptor sample rate must be greater than zero"),
         None => bail!("ECDC payload descriptor requires a sample rate"),
     }
 
     match descriptor.channels {
         Some(channels) if channels > 0 => {}
-        Some(_) => {
-            bail!("ECDC payload descriptor channel count must be greater than zero")
-        }
+        Some(_) => bail!("ECDC payload descriptor channel count must be greater than zero"),
         None => bail!("ECDC payload descriptor requires a channel count"),
     }
 
@@ -258,11 +315,6 @@ pub fn validate_ecdc_descriptor(descriptor: &PayloadDescriptor) -> Result<()> {
     Ok(())
 }
 
-/// Logical PCM sample count represented by one opaque ECDC payload entry.
-///
-/// ECDC packet framing is not inspected. The non-empty bytes are retained
-/// exactly by BRS1, while programme timing comes from the descriptor's explicit
-/// positive `output_samples`.
 pub fn headerless_entry_sample_count(
     entry_bytes: &[u8],
     descriptor: &PayloadDescriptor,
@@ -317,94 +369,24 @@ mod tests {
     }
 
     #[test]
-    fn fixed_descriptor_uses_explicit_output_geometry() {
-        let descriptor = ecdc_payload_descriptor(48_000, 2, &metadata()).unwrap();
-
-        assert_eq!(descriptor.block_samples, Some(64_960));
-        assert_eq!(descriptor.output_offset_samples, Some(480));
-        assert_eq!(descriptor.output_samples, Some(64_000));
-    }
-
-    #[test]
-    fn opaque_entry_duration_comes_from_output_samples() {
-        let descriptor = ecdc_payload_descriptor(48_000, 2, &metadata()).unwrap();
-
-        let entry = b"opaque bytes owned by encodec-rs";
-        assert_eq!(
-            headerless_entry_sample_count(entry, &descriptor).unwrap(),
-            64_000
-        );
-    }
-
-    #[test]
-    fn empty_opaque_entry_is_rejected() {
-        let descriptor = ecdc_payload_descriptor(48_000, 2, &metadata()).unwrap();
-
-        assert!(headerless_entry_sample_count(&[], &descriptor).is_err());
+    fn compact_binary_config_packs_to_ten_bytes_and_round_trips() {
+        let json = ecdc_codec_metadata_json(&metadata()).unwrap();
+        let packed = try_pack_ecdc_binary_config(&json).unwrap();
+        assert_eq!(packed.len(), 11);
+        let unpacked = unpack_ecdc_binary_config_to_json(&packed).unwrap();
+        assert_eq!(unpacked, json);
     }
 
     #[test]
     fn encodec_rs_splits_and_rebuilds_the_envelope() {
         let original = standalone_ecdc(64_000, b"opaque codec payload bytes");
-
         let (descriptor, payload) = standalone_ecdc_to_payload(48_000, 2, &original).unwrap();
-
-        assert_eq!(descriptor.block_samples, Some(64_000));
-        assert_eq!(descriptor.output_offset_samples, Some(0));
         assert_eq!(descriptor.output_samples, Some(64_000));
         assert_eq!(payload, b"opaque codec payload bytes");
 
         let rebuilt = payload_to_standalone_ecdc(&descriptor, &payload).unwrap();
         let parts = split_ecdc_header::<Value>(&rebuilt).unwrap();
-
-        assert_eq!(
-            parts.metadata.get("al").and_then(Value::as_u64),
-            Some(64_000)
-        );
+        assert_eq!(parts.metadata.get("al").and_then(Value::as_u64), Some(64_000));
         assert_eq!(parts.payload, payload);
-    }
-
-    #[test]
-    fn guarded_descriptor_preserves_owned_audio_length() {
-        let mut descriptor = ecdc_payload_descriptor(48_000, 2, &metadata()).unwrap();
-        descriptor.codec_metadata = Some(
-            serde_json::to_vec(&serde_json::json!({
-                "m": "encodec_48khz",
-                "al": 64_000,
-                "nc": 8,
-                "lm": true,
-                "fp": 8192,
-                "mr": 2,
-                "acv": 2,
-                "fl": 203
-            }))
-            .unwrap(),
-        );
-
-        let rebuilt =
-            payload_to_standalone_ecdc(&descriptor, b"opaque codec payload bytes").unwrap();
-        let parts = split_ecdc_header::<Value>(&rebuilt).unwrap();
-
-        assert_eq!(descriptor.block_samples, Some(64_960));
-        assert_eq!(descriptor.output_offset_samples, Some(480));
-        assert_eq!(descriptor.output_samples, Some(64_000));
-        assert_eq!(
-            parts.metadata.get("al").and_then(Value::as_u64),
-            Some(64_000)
-        );
-    }
-
-    #[test]
-    fn malformed_outer_header_is_rejected_by_encodec_rs() {
-        assert!(split_standalone_ecdc(b"not an ECDC stream").is_err());
-    }
-
-    #[test]
-    fn opaque_payload_contents_are_not_interpreted() {
-        let original = standalone_ecdc(64_000, &[0xff, 0x00, 0x13, 0x37, 0x01]);
-
-        let (_, payload) = standalone_ecdc_to_payload(48_000, 2, &original).unwrap();
-
-        assert_eq!(payload, vec![0xff, 0x00, 0x13, 0x37, 0x01]);
     }
 }

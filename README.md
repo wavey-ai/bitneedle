@@ -1,48 +1,48 @@
-# Bitneedle
+# Bitneedle (Wavey picture record format 1.0)
 
-Bitneedle cuts a virtual vinyl record to exact RIAA and IEC 60098 geometry inside a lossless `576 × 576` RGBA image. Every physical band scales to real pressing dimensions: outer rim, lead-in, programme spiral, silent groove, run-out, finishing groove, label, and spindle hole. A decoder traces that groove from rim to centre and plays the audio directly from the pixels alone.
+Bitneedle cuts a virtual vinyl record to RIAA and IEC 60098 physical geometry inside a lossless `576 x 576` RGBA image. Every physical band scales to real pressing dimensions: outer rim, lead-in, program spiral, silent groove, run-out, finishing lock ring, label, and UK `7.24 mm` spindle hole. A decoder traces that groove from rim to center in exact integer `Q16.16` coordinates and plays the audio directly from the pixels.
 
 Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
-## How the Format Evolved
+## Format evolution
 
-Bitneedle began in June 2024 with a secret Bitcoin drop: **Lori Asha** inscribed ***Sugar Free — Bitcoin Editions***, the first EP ever released on Bitcoin, with lead single *Westside* landing on-chain on **23 June 2024** — one month before its **22 July 2024** DSP release. Those first editions packed EnCodec 48 kHz audio into raw RGB track-map PNGs with no off-chain audio links, using a shared recursive browser runtime to plot the spiral, composite label artwork, and supply metadata.
+Bitneedle began in June 2024 with a Bitcoin Ordinals release: **Lori Asha** inscribed ***Sugar Free (Bitcoin Editions)***, the first EP inscribed on Bitcoin, with lead single *Westside* landing on-chain on **23 June 2024** ahead of its **22 July 2024** streaming release. Those 2024 editions stored EnCodec 48 kHz audio in raw RGB track-map PNGs rendered by a shared recursive browser script.
 
-The current standalone format (`draft-07`) moves everything into the image itself so a single picture record plays with no wrapper or external files:
+The official **Wavey Picture Record Format 1.0** (`WVR1` / `WVA1` / `WVS1` / `WVP1`) embeds the entire self-healing record stack inside a standalone `576 x 576` image:
 
-* **Self-describing header (`BRD1`):** Disc profile, spiral pitch, stream length, display metadata, and release commitments sit inside the lead-in and run-out grooves.
-* **Multi-track framed audio (`BRS1`):** CRC-checked audio chunks, track tables, and inter-track gaps (`GAP1`) follow RIAA and IEC 60098 vinyl geometry across four disc sizes.
-* **Picture-matched grooves (`toned-v3`):** Continuous colour fields with causal blue-noise feedback blend the data groove directly into full-bleed record photography.
-* **Post-press sidecars and Tape DRM (`BSC1` / `BTD1`):** Free groove bands carry replaceable edition metadata and optional quantum-safe key capsules so shared images play the open groove while lossless masters stay device-locked.
+* **Self-healing rim descriptor (`WVR1`):** Disc profile, `Q16.16` spiral pitch, `WVA1` stream length, release identity, credits, ISRC/ISWC/GTIN codes, `toned-v3` field map, and press signatures sit in the `2-2-2` RGB-LSB lead-in and run-out grooves with interleaved `GF(256)` Reed-Solomon parity.
+* **Groove-order `FrameHeaderV2` audio (`WVA1` and `WVG1`):** CRC-32-checked audio packets (`ECDC`, `OPUS`, `OPUS-CUSTOM`, `FLAC`), zero-nonce `NTE1` encryption, and `WVG1` Cauchy `GF(256)` inter-track repair rings follow integer `Q16.16` spiral paths.
+* **Picture-matched grooves (`toned-v3`):** Continuous `N x N` color fields with integer bilinear interpolation and lossless causal blue-noise feedback blend the data groove into full-bleed record photography or solid colored vinyl.
+* **Post-press sidecars and Tape DRM (`WVS1`, `WVD1`, and `BTD1`):** Free groove bands and integer Rec. 709 `Q8` pixel pairs carry `DeflateRaw` metadata, 32-byte binary `WVD1` display headers, and X-Wing (`X25519 + ML-KEM-768`) key capsules so shared PNGs play the open groove while lossless masters stay device-locked.
 
 <table>
   <thead>
     <tr>
-      <th align="center" width="50%">2024 · Bitcoin Edition</th>
-      <th align="center" width="50%">Current format (<code>draft-07</code>)</th>
+      <th align="center" width="50%">2024 Bitcoin Edition</th>
+      <th align="center" width="50%">Wavey Picture Record Format 1.0</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td align="center" valign="middle" width="50%">
-        <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha — Westside (2024 Bitcoin Edition)" width="340" height="340" />
+        <img src="docs/assets/sugar-free-westside-2024.png" alt="Lori Asha, Westside (2024 Bitcoin Edition)" width="340" height="340" />
       </td>
       <td align="center" valign="middle" width="50%">
-        <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha — Compensate (draft-07 toned-v3 7-inch single45)" width="340" height="340" />
+        <img src="docs/assets/lori-asha-compensate-draft-07.png" alt="Lori Asha, Compensate (toned-v3 7-inch single45)" width="340" height="340" />
       </td>
     </tr>
     <tr>
       <td align="left" valign="top">
         <strong>Track:</strong> <em>Westside</em> (Lori Asha)<br />
-        <strong>Format:</strong> <code>576×576</code> raw RGB track-map; external wrapper<br />
+        <strong>Format:</strong> <code>576x576</code> raw RGB track-map with external wrapper<br />
         <strong>Design:</strong> 1960s UK "Red A" white-label advance pressing<br />
-        <strong>Edition:</strong> Secret Bitcoin drop · 23 June 2024 (1 month before its 22 July 2024 DSP release) · block <code>849,187</code> · <code>#71,847,905</code>
+        <strong>Edition:</strong> 23 June 2024, block <code>849,187</code>, <code>#71,847,905</code>
       </td>
       <td align="left" valign="top">
         <strong>Track:</strong> <em>Compensate</em> (Lori Asha)<br />
-        <strong>Format:</strong> Standalone <code>toned-v3</code> picture-matched 7-inch <code>single45</code><br />
-        <strong>Design:</strong> Full-bleed picture disc with colour-matched groove<br />
-        <strong>Geometry:</strong> RIAA/IEC lead-in, programme, silent groove, run-out, finish, UK spindle
+        <strong>Format:</strong> Standalone <code>WVR1</code> + <code>WVA1</code> <code>toned-v3</code> 7-inch <code>single45</code><br />
+        <strong>Design:</strong> Full-bleed picture disc with color-matched groove<br />
+        <strong>Geometry:</strong> RIAA and IEC 60098 bands with UK <code>7.24 mm</code> spindle hole
       </td>
     </tr>
   </tbody>
@@ -50,145 +50,99 @@ The current standalone format (`draft-07`) moves everything into the image itsel
 
 ---
 
-## Specifications and Documentation
+## Specifications and documentation
 
 | Document | Scope |
 | --- | --- |
-| [**Picture Record Format Specification (`draft-07`)**](bitneedle-format/draft-bitneedle-picture-record-format-07.txt) | Normative specification for `BRD1`, `BRS1`, `BSC1`, `BPK1`, RIAA/IEC disc geometry, `toned-v3`, and `2-2-2` RGB-LSB carriers. |
-| [**Format Guide & Draft Index**](bitneedle-format/README.md) | Overview of format layers and archive of drafts `draft-00` through `draft-07` ([`TODO.md`](bitneedle-format/TODO.md)). |
-| [**Quantum-Safe Tape DRM Specification (`BTD1` / `BTE1`)**](docs/TAPE_DRM_SPECIFICATION.md) | Two-tier playback (open `BRS1` groove + device-locked lossless master), X-Wing (`X25519 + ML-KEM-768`), `BTD1` wire layout, `BSC1` carrier plan, and `1..N` device re-encapsulation. |
-| [**Tone-Field Specification (`toned-v3`)**](bitneedle/docs/tone-field.md) | Continuous background colour fields, two's-complement integer bilinear interpolation, and causal blue-noise feedback. |
-| [**Tone Clock & Timing Notes**](bitneedle/docs/tone-clock.md) | Revolution timing and tone-clock behaviour. |
-| [**Toned Palette Performance**](bitneedle/docs/toned-palette-performance.md) | Benchmarks and analysis for toned carrier encoding. |
-| [**Dead Wax & Run-Out Study**](docs/DEAD_WAX_STUDY.md) | Silent groove, IEC 60098 run-out pitch limits, and finishing-groove study. |
+| [**Wavey Picture Record Format 1.0 Specification**](bitneedle-format/wavey-record-format-1.0.txt) | Official normative specification for `WVR1`, `WVA1`, `WVG1`, `WVS1`, `WVD1`, `WVC1`, `WVP1`, `Q16.16` spiral math, `GF(256)` FEC, and test vectors. |
+| [**Format Guide and Draft Archive**](bitneedle-format/README.md) | Visual overview of 1.0 layers and archive of historical drafts `draft-00` through `draft-07` ([`TODO.md`](bitneedle-format/TODO.md)). |
+| [**Quantum-Safe Tape DRM Specification (`BTD1` / `BTE1`)**](docs/TAPE_DRM_SPECIFICATION.md) | Two-tier playback (open `WVA1` groove + device-locked lossless master), X-Wing (`X25519 + ML-KEM-768`), and `1..N` device re-encapsulation. |
+| [**Dead Wax and Run-Out Study**](docs/DEAD_WAX_STUDY.md) | Silent groove, IEC 60098 run-out pitch limits, and finishing-groove study. |
 | [**Lead-Out and Side-Fit Notes**](docs/LEAD_OUT_AND_FIT_HANDOVER.md) | Capacity fitting and lead-out geometry notes. |
-| [**Recursive Ordinals Renderer**](ordinals/README.md) | Browser recursive Bitcoin Ordinals renderer with `record-core` spiral parity. |
-| [**Changelog**](CHANGELOG.md) · [**Licence**](LICENSE) · [**Patents**](PATENTS.md) | Release history, Wavey Artist Source Licence, and patent notice. |
+| [**Recursive Ordinals Renderer**](ordinals/README.md) | Browser recursive Bitcoin Ordinals renderer with bit-exact `record-core` `Q16.16` spiral parity. |
+| [**Changelog**](CHANGELOG.md), [**License**](LICENSE), [**Patents**](PATENTS.md) | `1.0.0` release notes, Wavey Artist Source Licence, and patent notice. |
 
 ---
 
-## Format Layers
+## Record geometry (`576 x 576`)
 
-A Bitneedle record is a `576 × 576` lossless RGBA image built from four binary layers (transportable prior to rendering inside an optional [`BPK1`](record-package/README.md) container):
+Three physical vinyl sizes scale RIAA dimensions onto `outer_radius = 287 px` with IEC 60098 lead-out geometry (revision 4). All three profiles use the UK and LP standard `7.24 mm` spindle hole (`SmallSpindle`) by default. The US 45 `38.1 mm` dink (`63 px`) remains an explicit 7-inch center option (`LargeDink` or `PushOutKnockout`).
 
-* **`BRD1` (Record Descriptor):** Geometry, spiral pitch (`b_value`), `BRS1` byte length, payload encoding mode, release metadata (title, artist, label, catalogue number, copyright, credits, URL), `toned-v3` tone-field map, signed-release references, and optional sidecar pointer. Written in the **lead-in** band and overflow **run-out / finishing groove** using `2-2-2` RGB-LSB coding (6 bits/pixel). See [`record-descriptor`](record-descriptor/README.md).
-* **`BRS1` (Record Stream):** CRC-protected audio chunks (`ECDC`, `MOSSNANO`, `GAP1`), track tables, and optional ChaCha20-Poly1305 encryption. Written along the **programme** spiral (Archimedean or vari-pitch) in 24-bit RGB (`rgb`), `toned-v1`, or `toned-v3` (16–20 bits/pixel). See [`record-core`](record-core/README.md) and [`record-cut`](record-cut/README.md).
-* **`BSC1` (Sidecar, optional):** Post-press auxiliary container stored in free carrier bands (`silent_groove`, `trailer`, `leadIn`, `intergroove`, `label`) with replaceable attestation. See [`record-sidecar`](record-sidecar/README.md).
-* **`BTD1` / `BTE1` (Quantum-Safe Lossless Tape DRM, optional):** Keeps `BRS1` open for viral offline sharing while sealing the 24-bit lossless master (`BTE1`) under a 256-bit `TCK` wrapped inside `BSC1` (`BTD1`) to the buyer's full 1,216-byte **X-Wing (`X25519 + ML-KEM-768`)** public key. Supports up-to-`N` device transfers via server re-encapsulation. See [`docs/TAPE_DRM_SPECIFICATION.md`](docs/TAPE_DRM_SPECIFICATION.md) and [`record-drm`](record-drm/README.md).
-
----
-
-## Record Geometry
-
-Each profile uses physical dimensions from the RIAA standard, with run-out pitch limits and finishing-groove diameters from IEC 60098.
-
-| Dimension | 7 in `single45` | 7 in `single45vintage` | 10 in `ten` | 12 in `lp` |
-| --- | --- | --- | --- | --- |
-| Outside diameter | 6 7/8 in (174.6 mm) | 6 7/8 in (174.6 mm) | 9 7/8 in (250.8 mm) | 11 7/8 in (301.6 mm) |
-| Outermost recording groove | 6 5/8 in (168.3 mm) | 6 5/8 in (168.3 mm) | 9 1/2 in (241.3 mm) | 11 1/2 in (292.1 mm) |
-| Minimum inner recording diameter | 4 1/4 in (107.95 mm) | 4 1/4 in (107.95 mm) | 4 3/4 in (120.65 mm) | 4 3/4 in (120.65 mm) |
-| Label diameter | 92.1 mm | 84.0 mm | 100.0 mm | 100.0 mm |
-| Centre hole | 7.5 mm (+ 38.1 mm dink) | 7.5 mm (+ 38.1 mm dink) | 7.24 mm | 7.24 mm |
-
-### Groove Bands, Rim to Label
-
-```text
-   trace order  ──────────────────────────────────────────────────────────────▶
-
-   r_outer   payload_outer   cut_inner      entry        finish  label_radius
-      │           │              │             │            │          │
-      ▼           ▼              ▼             ▼            ▼          ▼
-   ┌──────┬────────────┬───────────────┬─────────────┬────────────┬────────┬──────┐
-   │ rim  │  LEAD-IN   │   PROGRAMME   │SILENT GROOVE│  RUN-OUT   │ FINISH │ LAND │
-   │      │            │               │             │            │        │      │
-   │ flat │ 2 turns    │ pitch = b     │ 2 px/turn   │ 6.4 mm/turn│ 1 turn │ bare │
-   │ no   │ fixed      │ from fit      │ 2–3 turns   │ min 3.2 mm │ closed │ disc │
-   │groove│            │               │             │ IEC        │ IEC    │      │
-   ├──────┼────────────┼───────────────┼─────────────┼────────────┴────────┼──────┤
-   │  ―   │ BRD1 [1/2] │ audio stream  │ free carrier│ BRD1 [2/2]          │  ―   │
-   │      │ 2-2-2 LSB  │ rgb / toned-v3│ 2-2-2 LSB   │ 2-2-2 LSB           │      │
-   │      │ 6 bits/px  │ 16–24 bits/px │ 6 bits/px   │ 6 bits/px           │      │
-   └──────┴────────────┴───────────────┴─────────────┴─────────────────────┴──────┘
-                        └── programme ends here;
-                            run-out fills the space to the finishing groove
-```
-
-### Canvas Radii (`576 × 576`)
-
-| Feature | `single45` | `single45vintage` | `ten` | `lp` |
-| --- | ---: | ---: | ---: | ---: |
-| Disc edge | 287 px | 287 px | 287 px | 287 px |
-| Outer rim thickness | 4 px | 4 px | 4 px | 4 px |
-| Lead-in band thickness | 6 px | 6 px | 7 px | 5 px |
-| Payload outer radius | 280 px | 280 px | 279 px | 281 px |
-| Payload inner radius | 177 px | 177 px | 138 px | 115 px |
-| Finishing groove radius | 158.5 px | 158.5 px | 120.8 px | 100.5 px |
-| Label radius | 151 px | 138 px | 114 px | 95 px |
-| Spindle hole radius | 12 px | 12 px | 8 px | 7 px |
-| Dink / knockout radius | 63 / 58 px | 63 / 58 px | none | none |
-| Pixels per mm | 3.2875 | 3.2875 | 2.2884 | 1.9032 |
-
-Full geometry rules live in [`bitneedle-format/draft-bitneedle-picture-record-format-07.txt`](bitneedle-format/draft-bitneedle-picture-record-format-07.txt) and [`docs/DEAD_WAX_STUDY.md`](docs/DEAD_WAX_STUDY.md).
+| Feature | 7 in `single45` (`0`) | 10 in `ten` (`2`) | 12 in `lp` (`1`) |
+| --- | ---: | ---: | ---: |
+| Finished diameter | `174.6 mm` (`287 px` r) | `250.825 mm` (`287 px` r) | `301.6 mm` (`287 px` r) |
+| Default speed | `45` RPM (`64,000` smp/rev) | `45` RPM (`64,000` smp/rev) | `33 1/3` RPM (`86,400` smp/rev) |
+| Outer rim thickness | `4 px` | `4 px` | `4 px` |
+| Lead-in band thickness | `6 px` | `7 px` | `5 px` |
+| Payload outer radius | `280 px` | `279 px` | `281 px` |
+| Payload inner radius | `177 px` | `138 px` | `115 px` |
+| Program floor radius | `175 px` | `135 px` | `113 px` |
+| Finishing lock radius | `158.5 px` | `120.8 px` | `100.5 px` |
+| Label radius | `151 px` (`92.1 mm`) | `114 px` (`100.0 mm`) | `95 px` (`100.0 mm`) |
+| UK spindle hole radius | `12 px` (`7.24 mm`) | `8 px` (`7.24 mm`) | `7 px` (`7.24 mm`) |
+| Optional US 45 dink / knockout | `63 / 58 px` (`38.1 mm`) | none | none |
+| Pixels per mm | `3.2875` | `2.2884` | `1.9032` |
 
 ---
 
-## Attestation and Tape DRM
+## Release identity, rights, and industry metadata
 
-A pressed record is immutable. Its release commitment hashes the `BRS1` audio stream and `BRD1` metadata, signed using binary SHA-256 + Ed25519 envelopes (`SignedReleaseReference` in segment 16 and additional signatures in segment 31).
+`WVR1` embeds both press-time and post-press industry metadata directly on the rim without external sidecar files:
 
-Two post-press extensions sit outside the core release signature:
-
-* **Deferred registrar fields (segments 26–29):** Chain anchor, ISRCs, and UPC/EAN barcodes signed together under `deferred_attestation`.
-* **Sidecar (`BSC1`) and Tape DRM (`BTD1`):** Rewritable edition extras and quantum-safe lossless key capsules (`X-Wing` `X25519 + ML-KEM-768` + `XChaCha20-Poly1305` + `Ed25519`) bound to the record's invariant `BRD1` hash so device transfers re-stamp the PNG without altering the EnCodec groove. See [`docs/TAPE_DRM_SPECIFICATION.md`](docs/TAPE_DRM_SPECIFICATION.md).
+* **Release and pressing topology (`0x01`):** 16-byte `rel_` ULID (with deterministic 11-symbol `yl_` catalog derivation), Unix press timestamp (`created_at`), rational `PlaybackSpeed`, center-hole mode, `side_topology` (`side`, `disc_number`, `disc_count`, multi-side `set_id`), and dead-wax `matrix_number`.
+* **Sound recording rights (`P`-line and ISRC, `0x02`):** `copyright_year` and `copyright_holder`, plus per-track ISO 3901 12-character `TrackIsrc` codes (`CC-XXX-YY-NNNNN`) signed at press time.
+* **Publishing rights (`C`-line and ISWC, `0x02`):** `composition_copyright` (`year` and `holder`), plus per-track ISO 15707 11-character `TrackIswc` codes (`T-NNN.NNN.NNN-C`) verified with ISO 15707 weighted modulo-10 check digits.
+* **Commercial and editorial metadata (`0x02`):** GS1 `GTIN-12` (`UPC-A`), `GTIN-13` (`EAN-13`), or `GTIN-14` barcode verified with GS1 modulo-10 check digits, label `catalog_number`, ISO 8601 street `release_date` (`YYYY-MM-DD`), per-track artist and role `track_credits`, `artwork_credit`, `ContentAdvisory` (`Clean`, `Explicit`, `Instrumental`), `genre`, BCP-47 `language`, `license`, and `canonical_url`.
+* **Post-press registrar trailer (`0x11`):** Dubplates pressed without an ISRC, barcode, or chain anchor can still receive registrar-signed deferred assignments after pressing without altering the artist's press commitment.
 
 ---
 
-## Workspace Crates and Licensing
+## Workspace crates (`1.0.0`) and licensing
 
-This repository is **source-available, not open-source**, under the **Wavey Artist Source Licence** ([`LICENSE`](LICENSE) / [`LICENSE-ARTIST`](LICENSE-ARTIST)). Qualifying Artists and Artist Entities may use these crates free of charge to create, play, distribute, and sell their own records. Record labels, platforms, technology providers, and other commercial users require a separate written licence (`label@yl.vin`; see Section 15 of [`LICENSE`](LICENSE)).
+This repository is source-available under the **Wavey Artist Source Licence** ([`LICENSE`](LICENSE) / [`LICENSE-ARTIST`](LICENSE-ARTIST)). Qualifying Artists and Artist Entities may use these crates free of charge to create, play, distribute, and sell their own records. Record labels, platforms, technology providers, and other commercial users require a separate written license (`label@yl.vin`; see Section 15 of [`LICENSE`](LICENSE)).
 
-`CC0-1.0` applies only to `bitneedle-id` and the specification text in `bitneedle-format/` and grants no patent rights. See [`PATENTS.md`](PATENTS.md).
+`CC0-1.0` applies to `bitneedle-id` and the specification text in `bitneedle-format/` without granting patent rights. See [`PATENTS.md`](PATENTS.md).
 
-| Crate | Licence | Role |
+| Crate | License | Role |
 | --- | --- | --- |
-| [`bitneedle`](bitneedle/README.md) | Wavey Artist Source Licence | Library facade re-exporting decoding, descriptor, package, and sidecar crates. |
-| [`record-core`](record-core/README.md) | Wavey Artist Source Licence | Disc profiles, RIAA/IEC geometry, `BRS1`/`GAP1` framing, and spiral-index tables. |
-| [`record-descriptor`](record-descriptor/README.md) | Wavey Artist Source Licence | `BRD1` wire format, `toned-v3` tone-field map, `2-2-2` RGB-LSB codec, and release commitments. |
-| [`record-package`](record-package/README.md) | Wavey Artist Source Licence | Optional `BPK1` container for `BRD1`, `BRS1`, and `BSC1` bytes. |
-| [`record-decode`](record-decode/README.md) | Wavey Artist Source Licence | Decoder and inspector for Bitneedle record images (`rgb`, `toned-v1`, `toned-v3`, `2-2-2`). |
-| [`record-verify`](record-verify) | Wavey Artist Source Licence | Trust-policy verification trait and helper for `SignedReleaseReference` envelopes. |
-| [`record-wasm`](record-wasm) | Wavey Artist Source Licence | WebAssembly facade for decoding, verification, and sidecar inspection. |
-| [`bytes2rgb`](bytes2rgb/README.md) | Wavey Artist Source Licence | Colour/byte utilities and `toned-v3` blind tone-field decoding. |
-| [`test-spin`](test-spin/README.md) | Wavey Artist Source Licence | Record inspection, structure reporting, and verification CLI. |
-| [`record-groove`](record-groove/README.md) | Wavey Artist Source Licence | Byte-to-pixel carrier encoding, `toned-v3` tone-field encoding, and OKLCH utilities. |
-| [`record-label`](record-label/README.md) | Wavey Artist Source Licence | Label geometry and spindle/dink cutout primitives. |
-| [`record-render`](record-render/README.md) | Wavey Artist Source Licence | Renders `576 × 576` RGBA picture-record images with PNG output helpers. |
-| [`record-cut`](record-cut/README.md) | Wavey Artist Source Licence | `BRS1` stream authoring, `BRD1` descriptor authoring, and `GAP1` authoring. |
-| [`record-sidecar`](record-sidecar/README.md) | Wavey Artist Source Licence | `BSC1` sidecar authoring, capacity planning, and sidecar attestation. |
-| [`record-drm`](record-drm/README.md) | Wavey Artist Source Licence | Quantum-safe X-Wing (`X25519 + ML-KEM-768`) `BTD1`/`BTE1` Tape DRM and `BSC1` embedding. |
-| [`record-proof`](record-proof/README.md) | Wavey Artist Source Licence | Print-proof post-processing with corner colour-calibration targets. |
-| [`record-cut-wasm`](record-cut-wasm/README.md) | Wavey Artist Source Licence | WebAssembly facade for record rendering, programme assembly, and label profiles. |
-| [`bitneedle-id`](bitneedle-id) | CC0-1.0 | Typed prefixed ULID identifiers (no patent grant). |
-| [`ordinals`](ordinals/README.md) | Wavey Artist Source Licence | Browser recursive Bitcoin Ordinals record renderer (`record-core` spiral parity). |
+| [`bitneedle`](bitneedle/README.md) | Wavey Artist Source Licence | Facade crate re-exporting core, descriptor, decode, sidecar, and package crates. |
+| [`record-core`](record-core/README.md) | Wavey Artist Source Licence | RIAA/IEC profiles, `Q16.16` spiral tracer, `GF(256)` RS and Cauchy FEC, `WVA1`, `WVG1`, and `NTE1`. |
+| [`record-descriptor`](record-descriptor/README.md) | Wavey Artist Source Licence | `WVR1` rim descriptor, ISRC/ISWC/GTIN validation, RS self-healing, `WVC1`, and commitments. |
+| [`record-package`](record-package/README.md) | Wavey Artist Source Licence | `WVP1` (`.wvp`) package container with lossless `ArtworkBase` PNG reconstruction. |
+| [`record-decode`](record-decode/README.md) | Wavey Artist Source Licence | `WVR1` and `WVA1` image decoder with RS rim self-healing and `WVG1` Cauchy packet recovery. |
+| [`record-verify`](record-verify) | Wavey Artist Source Licence | Signature verification trait and helpers for press and deferred attestations. |
+| [`record-wasm`](record-wasm) | Wavey Artist Source Licence | WebAssembly facade for decoding, verification, `WVS1` inspection, and packed Ordinals extraction. |
+| [`bytes2rgb`](bytes2rgb/README.md) | Wavey Artist Source Licence | Planar Clamped-Gradient prefix-tree `toned-v3` coder and integer Rec. 709 `Q8` luma helpers. |
+| [`test-spin`](test-spin/README.md) | Wavey Artist Source Licence | Record inspection, flat manifest reporting, and carrier-tier verification CLI. |
+| [`record-groove`](record-groove/README.md) | Wavey Artist Source Licence | `rgb` and `toned-v3` groove pixel encoding and color utilities. |
+| [`record-label`](record-label/README.md) | Wavey Artist Source Licence | Label geometry and UK spindle / optional 45 dink cutout primitives. |
+| [`record-render`](record-render/README.md) | Wavey Artist Source Licence | `576 x 576` RGBA picture-record press and lossless multi-format export. |
+| [`record-cut`](record-cut/README.md) | Wavey Artist Source Licence | `WVA1` stream authoring, `WVG1` Cauchy gap authoring, and `WVR1` descriptor authoring. |
+| [`record-sidecar`](record-sidecar/README.md) | Wavey Artist Source Licence | `WVS1` (`DeflateRaw`) sidecar, 32-byte binary `WVD1` display header, and RS carrier embedding. |
+| [`record-drm`](record-drm/README.md) | Wavey Artist Source Licence | Post-quantum X-Wing (`X25519 + ML-KEM-768`) `BTD1`/`BTE1` Tape DRM and `WVS1` embedding. |
+| [`record-proof`](record-proof/README.md) | Wavey Artist Source Licence | `WVPF` corner print-calibration targets and QR metadata. |
+| [`record-cut-wasm`](record-cut-wasm/README.md) | Wavey Artist Source Licence | WebAssembly facade for record rendering, program assembly, and `WVP1` packaging. |
+| [`bitneedle-id`](bitneedle-id) | CC0-1.0 | Typed prefixed ULID identifiers (`rel_`, `trk_`, `wvs_`) and `yl_` catalog codes. |
+| [`ordinals`](ordinals/README.md) | Wavey Artist Source Licence | Browser recursive Bitcoin Ordinals renderer matching `record-core` `Q16.16` spirals bit-for-bit. |
 
 ---
 
-## 2024 Bitcoin Ordinals Archive
+## 2024 Bitcoin Ordinals archive
 
-Between 23 June and 15 July 2024, UK artist **Lori Asha** secretly dropped the first EP ever inscribed on Bitcoin as eight Bitneedle 45 rpm singles — ***Sugar Free — Bitcoin Editions*** ([gallery](https://nft.loriasha.xyz/) · [concept notes](https://test.loriasha.xyz/concept/) · [jukebox](https://test.loriasha.xyz/)), opening with *Westside* one month ahead of its 22 July 2024 DSP release.
+Between 23 June and 15 July 2024, UK artist **Lori Asha** inscribed eight 45 RPM singles on Bitcoin as ***Sugar Free (Bitcoin Editions)*** ([gallery](https://nft.loriasha.xyz/), [concept notes](https://test.loriasha.xyz/concept/), [jukebox](https://test.loriasha.xyz/)), opening with *Westside* one month ahead of its 22 July 2024 streaming release.
 
 <details>
-<summary>On-chain inscription log (June–July 2024)</summary>
+<summary>On-chain inscription log (June to July 2024)</summary>
 
-| # | Track | Duration | Track-Map Inscription (UTC) | Block | Wrapper Inscription (UTC) | Block |
+| # | Track | Duration | Track-map inscription (UTC) | Block | Wrapper inscription (UTC) | Block |
 |---:|---|---:|---|---:|---|---:|
-| 1 | **Westside** | 3:29 | `#71,847,905` · 2024-06-23 19:18:41 | 849,187 | `#72,221,443` · 2024-07-02 00:06:42 | 850,303 |
-| 2 | **There Is A Light** | 3:49 | `#71,858,041` · 2024-06-24 03:50:40 | 849,244 | `#72,222,084` · 2024-07-02 00:22:53 | 850,305 |
-| 3 | **Sugar Free** | 2:46 | `#71,865,362` · 2024-06-24 19:41:36 | 849,346 | `#72,222,092` · 2024-07-02 00:22:53 | 850,305 |
-| 4 | **As It Seems** | 2:53 | `#71,867,558` · 2024-06-25 01:09:54 | 849,379 | `#72,222,093` · 2024-07-02 00:22:53 | 850,305 |
-| 5 | **Pray For Me** | 4:07 | `#72,040,280` · 2024-06-29 21:41:09 | 850,019 | `#72,222,088` · 2024-07-02 00:22:53 | 850,305 |
-| 6 | **I Want Her** | 2:28 | `#72,197,555` · 2024-07-01 17:42:36 | 850,267 | `#72,222,083` · 2024-07-02 00:22:53 | 850,305 |
-| 7 | **After Dark** | 3:19 | `#72,224,064` · 2024-07-02 01:08:40 | 850,308 | `#72,226,250` · 2024-07-02 01:31:36 | 850,311 |
-| 8 | **1976** | 3:48 | `#72,540,718` · 2024-07-14 17:16:15 | 852,161 | `#72,563,648` · 2024-07-15 03:15:36 | 852,241 |
+| 1 | **Westside** | 3:29 | `#71,847,905` (2024-06-23 19:18:41) | 849,187 | `#72,221,443` (2024-07-02 00:06:42) | 850,303 |
+| 2 | **There Is A Light** | 3:49 | `#71,858,041` (2024-06-24 03:50:40) | 849,244 | `#72,222,084` (2024-07-02 00:22:53) | 850,305 |
+| 3 | **Sugar Free** | 2:46 | `#71,865,362` (2024-06-24 19:41:36) | 849,346 | `#72,222,092` (2024-07-02 00:22:53) | 850,305 |
+| 4 | **As It Seems** | 2:53 | `#71,867,558` (2024-06-25 01:09:54) | 849,379 | `#72,222,093` (2024-07-02 00:22:53) | 850,305 |
+| 5 | **Pray For Me** | 4:07 | `#72,040,280` (2024-06-29 21:41:09) | 850,019 | `#72,222,088` (2024-07-02 00:22:53) | 850,305 |
+| 6 | **I Want Her** | 2:28 | `#72,197,555` (2024-07-01 17:42:36) | 850,267 | `#72,222,083` (2024-07-02 00:22:53) | 850,305 |
+| 7 | **After Dark** | 3:19 | `#72,224,064` (2024-07-02 01:08:40) | 850,308 | `#72,226,250` (2024-07-02 01:31:36) | 850,311 |
+| 8 | **1976** | 3:48 | `#72,540,718` (2024-07-14 17:16:15) | 852,161 | `#72,563,648` (2024-07-15 03:15:36) | 852,241 |
 
 </details>

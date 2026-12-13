@@ -1,23 +1,15 @@
 # test-spin
 
-Verbose inspection for Bitneedle picture records.
+Diagnostic inspection, manifest reporting, and carrier-tier verification for Wavey 1.0 picture records.
 
-The library renders the decoded BRD1 descriptor, the BRS1 stream and the payload
-entries as labeled text for diagnostics. BRD1 and BRS1 stay compact binary wire
-formats.
+`test-spin` decodes and validates the `WVR1` rim descriptor (including Reed-Solomon self-healing and press or deferred commitments), the `WVA1` `FrameHeaderV2` audio stream, `WVG1` gap rings, and `WVS1` sidecar carriers (`WVD1` display headers, attestations, and `BTD1` Tape capsules), formatting flat human-readable and JSON reports.
 
-The `record-test` binary runs the same inspection from the command line.
+Run the CLI inspector from the workspace with:
 
 ```sh
 record-test [--verbose] <record.png> [bundle.json] [manifest]
 ```
 
-`manifest` is optional. BRD1 embeds a binary `SignedReleaseReference`. Supply
-the external manifest to render its human-readable form beside that reference.
-
 ## Licence
 
-This crate is source-available under the **Wavey Artist Source Licence**
-(`LICENSE`). Patent pending. All patent rights are reserved except as expressly
-granted by the licence. Commercial licensing: `label@yl.vin`.
-This crate is not open-source software.
+This crate is source-available under the **Wavey Artist Source Licence** (`LICENSE`). Patent pending. All patent rights are reserved except as expressly granted by the licence. Commercial licensing: `label@yl.vin`. This crate is not open-source software.

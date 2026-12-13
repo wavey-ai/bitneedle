@@ -13,9 +13,9 @@ use anyhow::{bail, Context, Result};
 use record_core::{
     gap, parse_record_stream, payload_descriptor_count_from_metadata,
     validate_payload_entries_metadata, validate_track_listing_metadata, RecordStreamMetadata,
-    ResolvedPayloadEntry, CONTAINER_ECDC, CONTAINER_EXTENSION, CONTAINER_MOSS_NANO,
-    PAYLOAD_CONTAINER_ECDC, PAYLOAD_CONTAINER_GAP, RECORD_STREAM_HEADER_LENGTH,
-    RECORD_STREAM_MAGIC,
+    ResolvedPayloadEntry, CONTAINER_ECDC, CONTAINER_EXTENSION, CONTAINER_FLAC, CONTAINER_GAP,
+    CONTAINER_OPUS, CONTAINER_OPUS_CUSTOM, PAYLOAD_CONTAINER_ECDC, PAYLOAD_CONTAINER_GAP,
+    RECORD_STREAM_HEADER_LENGTH, RECORD_STREAM_MAGIC,
 };
 use record_descriptor::{RecordDescriptor, SignedReleaseReference};
 use serde_json::json;
@@ -129,14 +129,14 @@ pub fn inspect_record_png(png: &[u8], options: &InspectionOptions<'_>) -> Result
     Ok(out)
 }
 
-/// Render a decoded BRD1 descriptor.
+/// Render a decoded WVR1 descriptor.
 pub fn report_descriptor(
     out: &mut String,
     descriptor: &RecordDescriptor,
     manifest: Option<ExternalManifest<'_>>,
     max_hex_bytes: usize,
 ) -> Result<()> {
-    section(out, "BRD1 RECORD DESCRIPTOR");
+    section(out, "WVR1 RECORD DESCRIPTOR");
 
     writeln!(out, "  version:              {}", descriptor.version)?;
     writeln!(
@@ -217,10 +217,10 @@ pub fn report_descriptor(
 
     match descriptor.bsc_pointer.as_deref() {
         Some(pointer) => {
-            writeln!(out, "  BSC pointer bytes:     {}", pointer.len())?;
+            writeln!(out, "  WVS pointer bytes:     {}", pointer.len())?;
             writeln!(out, "{}", indent(&hex_prefix(pointer, max_hex_bytes), 4))?;
         }
-        None => writeln!(out, "  BSC pointer:           absent")?,
+        None => writeln!(out, "  WVS pointer:           absent")?,
     }
 
     report_signed_release_reference(
@@ -345,7 +345,7 @@ pub fn report_external_manifest(
     Ok(())
 }
 
-/// Render a BRS1 stream and its logical payload entries.
+/// Render a WVA1 stream and its logical payload entries.
 pub fn report_stream(
     out: &mut String,
     stream: &[u8],
@@ -353,7 +353,7 @@ pub fn report_stream(
     record_profile: &str,
     options: &InspectionOptions<'_>,
 ) -> Result<()> {
-    section(out, "BRS1 RECORD STREAM");
+    section(out, "WVA1 RECORD STREAM");
 
     writeln!(
         out,
@@ -364,12 +364,12 @@ pub fn report_stream(
     writeln!(out, "  stream magic:             {:?}", ascii_magic(stream))?;
     writeln!(
         out,
-        "  BRS1 magic valid:         {}",
+        "  WVA1 magic valid:         {}",
         stream.get(..4) == Some(RECORD_STREAM_MAGIC.as_slice())
     )?;
 
     let header_end = record_core::record_stream_header_end(stream)?;
-    writeln!(out, "  BRS1 header end:           {header_end}")?;
+    writeln!(out, "  WVA1 header end:           {header_end}")?;
     writeln!(
         out,
         "  binary metadata bytes:    {}",
@@ -405,7 +405,7 @@ pub fn report_stream(
 }
 
 fn report_stream_summary(out: &mut String, parsed: &record_core::RecordStream) -> Result<()> {
-    section(out, "BRS1 SUMMARY");
+    section(out, "WVA1 SUMMARY");
 
     let musical_revolutions = parsed
         .metadata
@@ -456,7 +456,7 @@ fn report_stream_summary(out: &mut String, parsed: &record_core::RecordStream) -
 }
 
 fn report_metadata_summary(out: &mut String, metadata: &RecordStreamMetadata) -> Result<()> {
-    section(out, "BRS1 HEADER METADATA");
+    section(out, "WVA1 HEADER METADATA");
 
     let descriptor_count = payload_descriptor_count_from_metadata(metadata)?;
 
@@ -474,7 +474,7 @@ fn report_metadata_summary(out: &mut String, metadata: &RecordStreamMetadata) ->
         metadata.tracks.len()
     )?;
 
-    section(out, "BRS1 PAYLOAD DESCRIPTORS");
+    section(out, "WVA1 PAYLOAD DESCRIPTORS");
 
     for (index, descriptor) in metadata.payload_descriptors.iter().enumerate() {
         writeln!(out, "  descriptor[{index}]")?;
@@ -528,7 +528,9 @@ fn report_metadata_summary(out: &mut String, metadata: &RecordStreamMetadata) ->
         match descriptor.codec_metadata.as_deref() {
             Some(bytes) => {
                 writeln!(out, "    codec metadata bytes:   {}", bytes.len())?;
-                match std::str::from_utf8(bytes) {
+                let effective_json = record_core::ecdc::unpack_ecdc_binary_config_to_json(bytes)
+                    .unwrap_or_else(|_| bytes.to_vec());
+                match std::str::from_utf8(&effective_json) {
                     Ok(text) => {
                         writeln!(out, "    codec metadata UTF-8:   yes")?;
                         match serde_json::from_str::<serde_json::Value>(text) {
@@ -560,7 +562,7 @@ fn report_metadata_summary(out: &mut String, metadata: &RecordStreamMetadata) ->
         }
     }
 
-    section(out, "BRS1 PAYLOAD ENTRY TABLE");
+    section(out, "WVA1 PAYLOAD ENTRY TABLE");
 
     let display_indices = track_boundary_entry_indices(metadata);
     let mut byte_offset = 0usize;
@@ -588,7 +590,7 @@ fn report_metadata_summary(out: &mut String, metadata: &RecordStreamMetadata) ->
             .context("payload entry byte offset overflow while reporting header table")?;
     }
 
-    section(out, "BRS1 TRACK TABLE");
+    section(out, "WVA1 TRACK TABLE");
 
     for (index, track) in metadata.tracks.iter().enumerate() {
         writeln!(
@@ -630,7 +632,7 @@ fn report_chunks(
     parsed: &record_core::RecordStream,
     max_chunks: usize,
 ) -> Result<()> {
-    section(out, "BRS1 TRANSPORT CHUNKS");
+    section(out, "WVA1 TRANSPORT CHUNKS");
 
     writeln!(out, "  chunk count: {}", parsed.chunks.len())?;
 
@@ -945,12 +947,12 @@ fn collect_spec_checks(parsed: &record_core::RecordStream, record_profile: &str)
     checks.push(
         if parsed.metadata.version == record_core::RECORD_STREAM_METADATA_VERSION {
             SpecCheck::pass(
-                "BRS1 metadata version",
+                "WVA1 metadata version",
                 format!("version {}", parsed.metadata.version),
             )
         } else {
             SpecCheck::fail(
-                "BRS1 metadata version",
+                "WVA1 metadata version",
                 format!(
                     "expected {}, found {}",
                     record_core::RECORD_STREAM_METADATA_VERSION,
@@ -1040,8 +1042,11 @@ fn collect_spec_checks(parsed: &record_core::RecordStream, record_profile: &str)
                     problems.push("codecMetadata is empty".to_owned())
                 }
                 Some(bytes) => {
-                    if let Err(error) = serde_json::from_slice::<serde_json::Value>(bytes) {
-                        problems.push(format!("codecMetadata is not valid JSON: {error}"));
+                    let unpacked = record_core::ecdc::unpack_ecdc_binary_config_to_json(bytes);
+                    if unpacked.is_err()
+                        && serde_json::from_slice::<serde_json::Value>(bytes).is_err()
+                    {
+                        problems.push("codecMetadata is neither compact binary ECDC config nor valid JSON".to_owned());
                     }
                 }
             }
@@ -1146,14 +1151,14 @@ fn collect_spec_checks(parsed: &record_core::RecordStream, record_profile: &str)
             {
                 checks.push(match gap::validate_gap_payload(bytes) {
                     Ok(header) => SpecCheck::pass(
-                        format!("Entry {} GAP1 payload", entry.index),
+                        format!("Entry {} WVG1 payload", entry.index),
                         format!(
                             "{} samples, {} bytes, seed 0x{:08x}",
                             header.sample_count, header.payload_byte_length, header.seed
                         ),
                     ),
                     Err(error) => SpecCheck::fail(
-                        format!("Entry {} GAP1 payload", entry.index),
+                        format!("Entry {} WVG1 payload", entry.index),
                         format!("{error:#}"),
                     ),
                 });
@@ -1214,7 +1219,7 @@ fn report_spec_consistency(
         let repetitive_entry_pass = check.passed
             && check.label.starts_with("Entry ")
             && (check.label.ends_with(" exact ECDC sample count")
-                || check.label.ends_with(" GAP1 payload"));
+                || check.label.ends_with(" WVG1 payload"));
 
         if repetitive_entry_pass {
             omitted_entry_passes += 1;
@@ -1517,7 +1522,7 @@ fn report_entries(
     parsed: &record_core::RecordStream,
     options: &InspectionOptions<'_>,
 ) -> Result<()> {
-    section(out, "BRS1 PAYLOAD BODIES");
+    section(out, "WVA1 PAYLOAD BODIES");
 
     let payload = record_core::chunk_stream_payload_bytes(parsed);
     let entries = validate_payload_entries_metadata(&parsed.metadata, Some(payload.len()))?;
@@ -1786,7 +1791,7 @@ fn report_final_summary(
         descriptor.payload_encoding
     )?;
     writeln!(out, "    PNG bytes:         {}", png.len())?;
-    writeln!(out, "    BRS1 bytes:        {}", stream.len())?;
+    writeln!(out, "    WVA1 bytes:        {}", stream.len())?;
     writeln!(out, "    tracks:            {track_count}")?;
     writeln!(out, "    payload entries:   {payload_entries}")?;
     writeln!(out, "    transport chunks:  {transport_chunks}")?;
@@ -1831,7 +1836,7 @@ fn report_final_summary(
     )?;
     writeln!(
         out,
-        "    BSC pointer:       {}",
+        "    WVS pointer:       {}",
         descriptor
             .bsc_pointer
             .as_ref()
@@ -2053,8 +2058,11 @@ fn png_ihdr(png: &[u8]) -> Option<(u32, u32, u8, u8)> {
 #[allow(dead_code)]
 fn container_code_name(code: u8) -> &'static str {
     match code {
+        CONTAINER_OPUS => "OPUS",
+        CONTAINER_OPUS_CUSTOM => "OPUS-CUSTOM",
+        CONTAINER_FLAC => "FLAC",
         CONTAINER_ECDC => "ECDC",
-        CONTAINER_MOSS_NANO => "MOSSNANO",
+        CONTAINER_GAP => "GAP",
         CONTAINER_EXTENSION => "EXTENSION",
         _ => "UNKNOWN",
     }
@@ -2104,6 +2112,7 @@ mod programme_summary_tests {
         let metadata = RecordStreamMetadata {
             version: record_core::RECORD_STREAM_METADATA_VERSION,
             encrypted: false,
+            nte1: None,
             payload_descriptors: vec![ecdc_descriptor()],
             payload_entries,
             tracks: vec![
@@ -2143,6 +2152,9 @@ mod programme_summary_tests {
             chunks: vec![Chunk {
                 payload,
                 crc32: 0,
+                pts: None,
+                frame_count: 0,
+                discontinuity: false,
                 nonce: None,
             }],
         }
@@ -2166,9 +2178,9 @@ mod programme_summary_tests {
         let stream = three_tracks_two_gaps_record_stream();
         validate_track_listing_metadata(&stream.metadata).unwrap();
         let map = build_programme_map(&stream, Some("single45")).unwrap();
-        // 3 track regions + 4 gap regions (gap regions are not merged across
-        // consecutive entries, unlike same-track regions): 7 total.
-        assert_eq!(map.regions.len(), 7);
+        // 3 track regions + 2 merged gap regions (consecutive gap entries sharing
+        // the same `after_track_number` merge into one ProgrammeRegionKind::Gap): 5 total.
+        assert_eq!(map.regions.len(), 5);
         assert_eq!(
             map.total_samples,
             185 * u64::from(record_core::ecdc::ECDC_OUTPUT_SAMPLES)
@@ -2186,7 +2198,7 @@ mod programme_summary_tests {
 fn report_sidecar(out: &mut String, png: &[u8], record_profile: &str) -> Result<()> {
     let report = sidecars::inspect(png, Some(record_profile));
 
-    section(out, "BSC1 SIDECAR");
+    section(out, "WVS1 SIDECAR");
 
     let Some(inspection) = report.inspection.as_ref() else {
         match report.error.as_deref() {
@@ -2204,7 +2216,7 @@ fn report_sidecar(out: &mut String, png: &[u8], record_profile: &str) -> Result<
 
     match inspection.pointer.as_ref() {
         Some(pointer) => {
-            writeln!(out, "  declared by:               BRD1 pointer")?;
+            writeln!(out, "  declared by:               WVR1 pointer")?;
             writeln!(out, "  scheme:                    {}", pointer.scheme)?;
             writeln!(
                 out,
@@ -2220,18 +2232,18 @@ fn report_sidecar(out: &mut String, png: &[u8], record_profile: &str) -> Result<
             writeln!(out, "  declared length:           {}", pointer.length)?;
             writeln!(out, "  SHA-256:                   {}", pointer.sha256)?;
         }
-        None => writeln!(out, "  declared by:               found by magic; no BRD1 pointer")?,
+        None => writeln!(out, "  declared by:               found by magic; no WVR1 pointer")?,
     }
 
     writeln!(out, "  container version:         {}", validation.version)?;
     writeln!(out, "  container flags:           {}", validation.flags)?;
-    writeln!(out, "  BSC1 bytes:                {}", decode.bsc1_byte_length)?;
+    writeln!(out, "  WVS1 bytes:                {}", decode.wvs1_byte_length)?;
     writeln!(out, "  carrier pixels:            {}", decode.carrier_pixels)?;
     writeln!(out, "  carrier pairs:             {}", decode.carrier_pairs)?;
     writeln!(out, "  carrier capacity bytes:    {}", decode.capacity_bytes)?;
     writeln!(out, "  items:                     {}", validation.item_count)?;
 
-    section(out, "BSC1 SIDECAR ITEMS");
+    section(out, "WVS1 SIDECAR ITEMS");
 
     for (index, item) in inspection.decoded.items.iter().enumerate() {
         writeln!(out, "  item[{index}]: {:?}", item.name)?;
@@ -2295,7 +2307,7 @@ fn report_sidecar(out: &mut String, png: &[u8], record_profile: &str) -> Result<
         }
     }
 
-    section(out, "BSC1 SIDECAR CHECKS");
+    section(out, "WVS1 SIDECAR CHECKS");
 
     for check in &report.checks {
         writeln!(out, "  {} {}", status_mark(check.passed), check.label)?;

@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::convert::TryInto;
 use wasm_bindgen::prelude::*;
 
 const FIXED_CONTEXT_SAMPLES: usize = 480;
@@ -82,6 +81,7 @@ pub fn wasm_record_wasm_build_info_json() -> String {
         "builtFrom": "bitneedle/record-wasm",
         "descriptorMagic": record_descriptor_magic(),
         "chunkStreamMagic": String::from_utf8_lossy(record_core::RECORD_STREAM_MAGIC),
+        "sidecarMagic": String::from_utf8_lossy(record_sidecar::SIDECAR_MAGIC),
         "packageMagic": String::from_utf8_lossy(record_package::PACKAGE_MAGIC)
     })
     .to_string()
@@ -103,7 +103,12 @@ pub fn wasm_extract_bitneedle_package_section(
     package
         .section(kind)
         .map(ToOwned::to_owned)
-        .ok_or_else(|| JsValue::from_str(&format!("BPK1 has no {} section", kind.name())))
+        .ok_or_else(|| JsValue::from_str(&format!("WVP1 has no {} section", kind.name())))
+}
+
+#[wasm_bindgen(js_name = reconstructPngFromPackage)]
+pub fn wasm_reconstruct_png_from_package(package_bytes: &[u8]) -> Result<Vec<u8>, JsValue> {
+    record_package::reconstruct_png_from_package(package_bytes).map_err(to_js_error)
 }
 
 #[wasm_bindgen(js_name = decodeRecordMetadataJson)]
@@ -711,15 +716,27 @@ fn decode_record_metadata_json(png_bytes: &[u8]) -> Result<String> {
             "label": descriptor.label,
             "copyrightYear": descriptor.copyright_year,
             "copyrightHolder": descriptor.copyright_holder,
+            "compositionCopyright": descriptor.composition_copyright,
             "artworkCredit": descriptor.artwork_credit,
             "canonicalUrl": descriptor.canonical_url,
             "createdAt": descriptor.created_at,
+            "releaseDate": descriptor.release_date,
+            "isrcs": descriptor.effective_isrcs(),
+            "iswcs": descriptor.iswcs,
+            "upc": descriptor.effective_upc(),
+            "contentAdvisory": descriptor.content_advisory,
+            "genre": descriptor.genre,
+            "language": descriptor.language,
             "signedReleaseReference": signed_release_reference,
             "bscPointerBase64url": descriptor
                 .bsc_pointer
                 .as_ref()
                 .map(|bytes| base64_url_encode(bytes)),
-            "toneSpans": descriptor.tone_spans,
+            "wvsPointerBase64url": descriptor
+                .bsc_pointer
+                .as_ref()
+                .map(|bytes| base64_url_encode(bytes)),
+            "centreHole": descriptor.resolved_centre_hole(),
             "toneField": descriptor.tone_field,
             "signed": descriptor.signed_release_reference.is_some(),
         },
@@ -921,15 +938,6 @@ fn decode_record_png_to_payload_for_profile_with_length(
     })
 }
 
-#[derive(Debug, Clone)]
-struct RecordPngContext {
-    width: usize,
-    height: usize,
-    rgba: Vec<u8>,
-    record_profile: String,
-    descriptor: record_descriptor::RecordDescriptor,
-}
-
 fn optional_record_profile(record_profile: Option<&str>) -> Option<&str> {
     record_profile
         .map(str::trim)
@@ -995,31 +1003,6 @@ fn decode_record_png_resolving_profile(
     })
 }
 
-fn load_png_rgba(png_bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
-    let image = image::load_from_memory(png_bytes)
-        .context("failed to decode record PNG")?
-        .to_rgba8();
-    let (width, height) = image.dimensions();
-    Ok((width as usize, height as usize, image.into_raw()))
-}
-
-fn decode_record_png_context(
-    png_bytes: &[u8],
-    record_profile: Option<&str>,
-) -> Result<RecordPngContext> {
-    let (width, height, rgba) = load_png_rgba(png_bytes)?;
-    let (record_profile, descriptor) =
-        decode_record_descriptor_resolving_profile(png_bytes, record_profile)?;
-
-    Ok(RecordPngContext {
-        width,
-        height,
-        rgba,
-        record_profile,
-        descriptor,
-    })
-}
-
 fn write_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>> {
     if rgba.len() != width.saturating_mul(height).saturating_mul(4) {
         bail!("RGBA buffer length does not match width * height * 4");
@@ -1081,267 +1064,6 @@ fn record_png_to_rgb_color_block_png(
         decode_record_png_payload_bytes(png_bytes)?
     };
     bytes_to_rgb_block_png(&payload)
-}
-
-fn sidecar_label_inner_radius(geometry: &record_core::RecordProfileGeometry) -> i32 {
-    record_core::label_sidecar_inner_radius_from_profile_geometry(geometry)
-}
-
-fn sidecar_label_outer_radius(geometry: &record_core::RecordProfileGeometry) -> i32 {
-    record_core::label_sidecar_outer_radius_from_profile_geometry(geometry)
-}
-
-fn sidecar_lead_in_outer_radius(geometry: &record_core::RecordProfileGeometry) -> i32 {
-    (geometry.outer_radius - record_core::LEAD_IN_OUTER_EDGE_INSET)
-        .max(geometry.payload_outer_radius + 1)
-}
-
-/// The cut inner radius a sidecar traces the run-out with. See the note on
-/// the same function in `record_sidecar`.
-fn sidecar_cut_inner_radius(descriptor: &record_descriptor::RecordDescriptor) -> Option<i32> {
-    match descriptor.cut_inner_radius {
-        0 => None,
-        radius => Some(i32::from(radius)),
-    }
-}
-
-/// The pixels a sidecar must not write to: the lead-in band and the run-out.
-///
-/// The run-out is traced with the record's own cut inner radius, so that the
-/// turns a cut near the rim leaves above the payload inner radius are
-/// protected. See the note on the same function in `record_sidecar`.
-fn build_sidecar_protected_metadata_pixels(
-    width: usize,
-    height: usize,
-    record_profile: &str,
-    b_value: f64,
-    spiral_family: &record_core::SpiralFamily,
-    cut_inner_radius: Option<i32>,
-    clockwise: bool,
-    revision: u8,
-) -> Result<Vec<bool>> {
-    let mut protected = vec![false; width * height];
-    for pixel_index in
-        record_core::build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?
-    {
-        protected[pixel_index] = true;
-    }
-    for pixel_index in record_core::build_run_out_spiral_indices_at(
-        width,
-        height,
-        b_value,
-        spiral_family,
-        record_profile,
-        cut_inner_radius,
-        clockwise,
-        revision,
-    )? {
-        protected[pixel_index] = true;
-    }
-    // The silent groove carries bytes and is traced apart from the programme's
-    // groove. See the same function in `record_sidecar`.
-    if let Some(radius) = cut_inner_radius {
-        for pixel_index in record_core::build_silent_groove_spiral_indices_at(
-            width,
-            height,
-            b_value,
-            spiral_family,
-            record_profile,
-            radius,
-            clockwise,
-            revision,
-        )? {
-            protected[pixel_index] = true;
-        }
-    }
-    Ok(protected)
-}
-
-#[derive(Debug, Clone, Copy)]
-struct SidecarCarrierRegions {
-    label: bool,
-    intergroove: bool,
-}
-
-fn sidecar_pixel_in_carrier_regions(
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-    geometry: &record_core::RecordProfileGeometry,
-    off_groove: bool,
-    regions: SidecarCarrierRegions,
-) -> bool {
-    let center_x = width as f64 / 2.0;
-    let center_y = height as f64 / 2.0;
-    let dx = x as f64 + 0.5 - center_x;
-    let dy = y as f64 + 0.5 - center_y;
-    let distance = (dx * dx + dy * dy).sqrt();
-    let label_outer_radius = sidecar_label_outer_radius(geometry) as f64;
-    let in_label = regions.label
-        && distance > sidecar_label_inner_radius(geometry) as f64
-        && distance < label_outer_radius;
-    // Every pixel between the grooves: the outer rim, the payload band, the
-    // silent groove and the clearance above the label. See the same predicate in
-    // `record_sidecar`.
-    let in_intergroove = regions.intergroove
-        && off_groove
-        && distance > label_outer_radius
-        && distance < sidecar_lead_in_outer_radius(geometry) as f64;
-    in_label || in_intergroove
-}
-
-// Arbitrary BRD1 JSON metadata carried the text-avoid geometry in an earlier
-// format. The compact descriptor omits that blob, so sidecar ordering is
-// independent of the label compositor hints.
-#[derive(Clone)]
-struct TextAvoidSpec;
-
-fn text_avoid_spec_from_descriptor(
-    _descriptor: &record_descriptor::RecordDescriptor,
-) -> Option<TextAvoidSpec> {
-    None
-}
-
-fn apply_text_avoid_spec(
-    _protected: &mut [bool],
-    _width: usize,
-    _height: usize,
-    _text_avoid: Option<&TextAvoidSpec>,
-) {
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_sidecar_carrier_region_pairs(
-    width: usize,
-    height: usize,
-    b_value: f64,
-    spiral_family: &record_core::SpiralFamily,
-    record_profile: &str,
-    cut_inner_radius: Option<i32>,
-    regions: SidecarCarrierRegions,
-    seed: u32,
-    text_avoid: Option<&TextAvoidSpec>,
-    revision: u8,
-) -> Result<Vec<(usize, usize)>> {
-    let geometry = record_core::describe_record_profile(record_profile)?;
-    let mask = if regions.intergroove {
-        Some(record_core::build_spiral_mask_at(
-            width,
-            height,
-            b_value,
-            spiral_family,
-            &geometry.record_profile,
-            None,
-            None,
-            None,
-            false,
-            revision,
-        )?)
-    } else {
-        None
-    };
-    let mut protected = build_sidecar_protected_metadata_pixels(
-        width,
-        height,
-        &geometry.record_profile,
-        b_value,
-        spiral_family,
-        cut_inner_radius,
-        false,
-        revision,
-    )?;
-    apply_text_avoid_spec(&mut protected, width, height, text_avoid);
-    let mut pairs = Vec::new();
-
-    for y in 0..height {
-        let mut x = 0usize;
-        while x + 1 < width {
-            let first = y * width + x;
-            let second = first + 1;
-            if protected[first] || protected[second] {
-                x += 1;
-                continue;
-            }
-
-            let first_off_groove = mask
-                .as_ref()
-                .map(|mask| mask.kinds[first] == 0)
-                .unwrap_or(false);
-            let second_off_groove = mask
-                .as_ref()
-                .map(|mask| mask.kinds[second] == 0)
-                .unwrap_or(false);
-
-            let first_ok = sidecar_pixel_in_carrier_regions(
-                x,
-                y,
-                width,
-                height,
-                &geometry,
-                first_off_groove,
-                regions,
-            );
-            let second_ok = sidecar_pixel_in_carrier_regions(
-                x + 1,
-                y,
-                width,
-                height,
-                &geometry,
-                second_off_groove,
-                regions,
-            );
-
-            if first_ok && second_ok {
-                pairs.push((first, second));
-                x += 2;
-            } else {
-                x += 1;
-            }
-        }
-    }
-
-    record_sidecar::shuffle_pairs_mulberry32(&mut pairs, seed);
-    Ok(pairs)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_sidecar_carrier_pairs(
-    width: usize,
-    height: usize,
-    b_value: f64,
-    spiral_family: &record_core::SpiralFamily,
-    record_profile: &str,
-    cut_inner_radius: Option<i32>,
-    carriers: &[record_sidecar::SidecarCarrier],
-    seed: u32,
-    text_avoid: Option<&TextAvoidSpec>,
-) -> Result<Vec<(usize, usize)>> {
-    build_sidecar_carrier_region_pairs(
-        width,
-        height,
-        b_value,
-        spiral_family,
-        record_profile,
-        cut_inner_radius,
-        SidecarCarrierRegions {
-            label: carriers.contains(&record_sidecar::SidecarCarrier::Label),
-            intergroove: carriers.contains(&record_sidecar::SidecarCarrier::Intergroove),
-        },
-        seed,
-        text_avoid,
-        record_descriptor::LEAD_OUT_GEOMETRY_REVISION,
-    )
-}
-
-fn sidecar_pointer_from_descriptor(
-    descriptor: &record_descriptor::RecordDescriptor,
-) -> Result<Option<record_sidecar::SidecarHeaderPointer>> {
-    descriptor
-        .bsc_pointer
-        .as_deref()
-        .map(record_sidecar::decode_sidecar_header_pointer)
-        .transpose()
 }
 
 fn decode_record_png_sidecar_to_bytes(
@@ -1442,17 +1164,17 @@ fn extract_label_thumbnail_image(
     png_bytes: &[u8],
     record_profile: Option<&str>,
 ) -> Result<(Vec<u8>, String)> {
-    let context = decode_record_png_context(png_bytes, record_profile)?;
+    let (resolved_profile, _) = decode_record_descriptor_resolving_profile(png_bytes, record_profile)?;
     let (sidecar_bytes, _) = decode_record_png_sidecar_with_context(png_bytes, record_profile)?;
     let decoded = record_sidecar::decode_sidecar_container_items(&sidecar_bytes)?;
     let manifest = find_label_thumbnail_manifest(&decoded)?;
     if let Some(profile_name) = manifest.profile_name.as_deref() {
         let normalized = record_core::normalize_record_profile_name(profile_name)?;
-        if normalized != context.record_profile {
+        if normalized != resolved_profile {
             bail!(
                 "label thumbnail patch profile {} does not match record profile {}",
                 normalized,
-                context.record_profile
+                resolved_profile
             );
         }
     }
@@ -1470,68 +1192,13 @@ fn decode_record_png_sidecar_with_context(
     png_bytes: &[u8],
     record_profile: Option<&str>,
 ) -> Result<(Vec<u8>, record_sidecar::SidecarDecodeResult)> {
-    let context = decode_record_png_context(png_bytes, record_profile)?;
-    let pointer = sidecar_pointer_from_descriptor(&context.descriptor)?;
-    let scheme = pointer
-        .as_ref()
-        .map(|pointer| pointer.scheme.clone())
-        .unwrap_or_else(|| record_sidecar::SIDECAR_SCHEME_PAIRSIGN_SAFE_LUMA_V2.to_string());
-    let carriers = pointer
-        .as_ref()
-        .map(|pointer| pointer.carriers.clone())
-        .unwrap_or_else(record_sidecar::default_sidecar_carriers);
-    let seed = pointer
-        .as_ref()
-        .map(|pointer| pointer.seed)
-        .unwrap_or(record_sidecar::SIDECAR_DEFAULT_SEED);
-    let text_avoid = text_avoid_spec_from_descriptor(&context.descriptor);
-    let carrier_pairs = build_sidecar_carrier_pairs(
-        context.width,
-        context.height,
-        context.descriptor.b_value(),
-        &context.descriptor.spiral_family,
-        &context.record_profile,
-        sidecar_cut_inner_radius(&context.descriptor),
-        &carriers,
-        seed,
-        text_avoid.as_ref(),
-    )?;
-    let capacity_bytes =
-        record_sidecar::sidecar_capacity_bytes_for_scheme(&scheme, carrier_pairs.len())?;
-    let length = if let Some(pointer) = pointer.as_ref() {
-        pointer.length
-    } else {
-        let prefix = record_sidecar::decode_pairsign_sidecar_bytes_from_pairs(
-            &context.rgba,
-            &carrier_pairs,
-            &scheme,
-            12,
-        )?;
-        if prefix.len() < 12 || &prefix[..4] != record_sidecar::SIDECAR_MAGIC {
-            bail!("record does not contain a typed sidecar stream");
-        }
-        u32::from_be_bytes(prefix[8..12].try_into().expect("slice length")) as usize
-    };
-
-    if length > capacity_bytes {
-        bail!(
-            "sidecar stream length {} exceeds carrier capacity {}",
-            length,
-            capacity_bytes
-        );
+    let profile = optional_record_profile(record_profile);
+    let inspection = record_sidecar::inspect_record_png_sidecar(png_bytes, profile)?
+        .context("record does not contain a typed WVS1 sidecar stream")?;
+    if inspection.pointer_digest_matches == Some(false) {
+        bail!("record sidecar SHA-256 does not match WVR1 header pointer");
     }
-
-    let (bts1, result) =
-        record_sidecar::decode_sidecar_from_pairs(&context.rgba, &carrier_pairs, &scheme, length)?;
-
-    if let Some(pointer) = pointer.as_ref() {
-        let actual: [u8; 32] = Sha256::digest(&bts1).into();
-        if actual != pointer.sha256_bytes {
-            bail!("record sidecar SHA-256 does not match header pointer");
-        }
-    }
-
-    Ok((bts1, result))
+    Ok((inspection.bytes, inspection.decode))
 }
 
 fn decoded_chunk_stream_payload_bytes(chunk_stream_bytes: &[u8]) -> Result<Vec<u8>> {
@@ -2032,6 +1699,7 @@ mod tests {
                 },
             ],
             track_gaps: vec![],
+            nte1: None,
         };
         let entries = vec![
             PayloadEntryInput::already_chunked(0, payload_one),

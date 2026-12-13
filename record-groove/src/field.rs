@@ -44,7 +44,7 @@ pub struct ToneField {
     /// fixed point (`0..=255`). `0` keeps track gaps seamless with the artwork.
     pub gap_lightness_q8: u8,
     /// Whether wire encoding stores raw 8-bit RGB cells (`true`, e.g. `1×1`
-    /// solid tone) or 5-bit delta-Brotli compressed cells (`false`, standard
+    /// solid tone) or 5-bit delta-nibble compressed cells (`false`, standard
     /// continuous field).
     pub raw_8bit_cells: bool,
     /// `grid_size * grid_size` RGB samples in row-major order (`0..=255` each).
@@ -494,6 +494,265 @@ pub fn decode_toned_field(
     Ok(unpack_words(&words, field.bits_per_pixel, byte_length))
 }
 
+#[inline]
+fn q5_planar_predictor(plane: &[u8], n: usize, gx: usize, gy: usize) -> i32 {
+    match (gx > 0, gy > 0) {
+        (false, false) => 16,
+        (true, false) => i32::from(plane[gx - 1]),
+        (false, true) => i32::from(plane[(gy - 1) * n]),
+        (true, true) => {
+            let left = i32::from(plane[gy * n + (gx - 1)]);
+            let top = i32::from(plane[(gy - 1) * n + gx]);
+            let top_left = i32::from(plane[(gy - 1) * n + (gx - 1)]);
+            (left + top - top_left).clamp(0, 31)
+        }
+    }
+}
+
+struct BitWriter {
+    bytes: Vec<u8>,
+    acc: u8,
+    bits: u8,
+}
+
+impl BitWriter {
+    fn with_capacity(byte_cap: usize) -> Self {
+        Self {
+            bytes: Vec::with_capacity(byte_cap),
+            acc: 0,
+            bits: 0,
+        }
+    }
+
+    #[inline]
+    fn push_bits(&mut self, value: u16, count: u8) {
+        for shift in (0..count).rev() {
+            let bit = ((value >> shift) & 1) as u8;
+            self.acc = (self.acc << 1) | bit;
+            self.bits += 1;
+            if self.bits == 8 {
+                self.bytes.push(self.acc);
+                self.acc = 0;
+                self.bits = 0;
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.bits > 0 {
+            self.bytes.push(self.acc << (8 - self.bits));
+        }
+        self.bytes
+    }
+}
+
+struct BitReader<'a> {
+    bytes: &'a [u8],
+    bit_pos: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, bit_pos: 0 }
+    }
+
+    #[inline]
+    fn total_bits(&self) -> usize {
+        self.bytes.len() * 8
+    }
+
+    #[inline]
+    fn read_bit(&mut self) -> Result<u8> {
+        ensure!(self.bit_pos < self.total_bits(), "truncated tone field bitstream");
+        let byte = self.bytes[self.bit_pos >> 3];
+        let shift = 7 - (self.bit_pos & 7);
+        self.bit_pos += 1;
+        Ok((byte >> shift) & 1)
+    }
+
+    #[inline]
+    fn read_bits(&mut self, count: u8) -> Result<u8> {
+        let mut val = 0u8;
+        for _ in 0..count {
+            val = (val << 1) | self.read_bit()?;
+        }
+        Ok(val)
+    }
+
+    fn verify_canonical_padding(&self) -> Result<()> {
+        let rem = self.total_bits().saturating_sub(self.bit_pos);
+        ensure!(rem < 8, "trailing bytes in canonical tone field bitstream");
+        for pos in self.bit_pos..self.total_bits() {
+            let byte = self.bytes[pos >> 3];
+            let shift = 7 - (pos & 7);
+            ensure!(
+                ((byte >> shift) & 1) == 0,
+                "non-zero padding bit in canonical tone field bitstream"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Packs `grid_size * grid_size` RGB cells (quantized to 5 bits per channel)
+/// using a canonical planar Clamped-Gradient predictor, modulo-32 zig-zag
+/// residuals, and a complete prefix tree with greedy zero-run coding.
+/// Requires zero external compression libraries.
+pub fn pack_q5_cells_delta(grid_size: u8, cells: &[[u8; 3]]) -> Result<Vec<u8>> {
+    let n = usize::from(grid_size);
+    ensure!(
+        (usize::from(TONE_FIELD_MIN_GRID)..=usize::from(TONE_FIELD_MAX_GRID)).contains(&n),
+        "tone field grid_size {grid_size} is out of bounds"
+    );
+    ensure!(
+        cells.len() == n * n,
+        "tone field cell count {} does not match {n}x{n}",
+        cells.len()
+    );
+
+    let mut z_values = Vec::with_capacity(n * n * 3);
+    let mut plane = vec![0u8; n * n];
+    for ch in 0..3 {
+        for idx in 0..(n * n) {
+            plane[idx] = quantize_5bit(cells[idx][ch]);
+        }
+        for gy in 0..n {
+            for gx in 0..n {
+                let pred = q5_planar_predictor(&plane, n, gx, gy);
+                let s = (i32::from(plane[gy * n + gx]) - pred + 16).rem_euclid(32) - 16;
+                let z = if s >= 0 {
+                    (2 * s) as u8
+                } else {
+                    (-2 * s - 1) as u8
+                };
+                z_values.push(z);
+            }
+        }
+    }
+
+    let mut writer = BitWriter::with_capacity(n * n);
+    let mut i = 0usize;
+    while i < z_values.len() {
+        if z_values[i] == 0 {
+            let mut run = 1usize;
+            while i + run < z_values.len() && z_values[i + run] == 0 {
+                run += 1;
+            }
+            let mut rem = run;
+            while rem >= 2 {
+                let chunk = rem.min(65);
+                writer.push_bits(0b01, 2);
+                writer.push_bits((chunk - 2) as u16, 6);
+                rem -= chunk;
+            }
+            if rem == 1 {
+                writer.push_bits(0b00, 2);
+            }
+            i += run;
+        } else {
+            let z = z_values[i];
+            match z {
+                1..=2 => {
+                    writer.push_bits(0b10, 2);
+                    writer.push_bits(u16::from(z - 1), 1);
+                }
+                3..=6 => {
+                    writer.push_bits(0b110, 3);
+                    writer.push_bits(u16::from(z - 3), 2);
+                }
+                7..=14 => {
+                    writer.push_bits(0b1110, 4);
+                    writer.push_bits(u16::from(z - 7), 3);
+                }
+                15..=30 => {
+                    writer.push_bits(0b11110, 5);
+                    writer.push_bits(u16::from(z - 15), 4);
+                }
+                31 => {
+                    writer.push_bits(0b11111, 5);
+                }
+                _ => unreachable!(),
+            }
+            i += 1;
+        }
+    }
+
+    Ok(writer.finish())
+}
+
+/// Unpacks a canonical planar delta-coded `ToneField` cell stream produced by
+/// [`pack_q5_cells_delta`] back into dequantized 8-bit RGB cells.
+pub fn unpack_q5_cells_delta(grid_size: u8, packed: &[u8]) -> Result<Vec<[u8; 3]>> {
+    let n = usize::from(grid_size);
+    ensure!(
+        (usize::from(TONE_FIELD_MIN_GRID)..=usize::from(TONE_FIELD_MAX_GRID)).contains(&n),
+        "tone field grid_size {grid_size} is out of bounds"
+    );
+    let total_channels = n * n * 3;
+    let mut reader = BitReader::new(packed);
+    let mut z_values = Vec::with_capacity(total_channels);
+    let mut prev_zero_space = false;
+
+    while z_values.len() < total_channels {
+        if reader.read_bit()? == 0 {
+            ensure!(
+                !prev_zero_space,
+                "non-canonical unmerged zero run in tone field bitstream"
+            );
+            if reader.read_bit()? == 0 {
+                z_values.push(0);
+                prev_zero_space = true;
+            } else {
+                let count = usize::from(reader.read_bits(6)?) + 2;
+                ensure!(
+                    z_values.len() + count <= total_channels,
+                    "tone field zero run overflows grid"
+                );
+                z_values.resize(z_values.len() + count, 0);
+                prev_zero_space = count < 65;
+            }
+        } else {
+            prev_zero_space = false;
+            if reader.read_bit()? == 0 {
+                z_values.push(1 + reader.read_bits(1)?);
+            } else if reader.read_bit()? == 0 {
+                z_values.push(3 + reader.read_bits(2)?);
+            } else if reader.read_bit()? == 0 {
+                z_values.push(7 + reader.read_bits(3)?);
+            } else if reader.read_bit()? == 0 {
+                z_values.push(15 + reader.read_bits(4)?);
+            } else {
+                z_values.push(31);
+            }
+        }
+    }
+    reader.verify_canonical_padding()?;
+
+    let mut cells = vec![[0u8; 3]; n * n];
+    let mut plane = vec![0u8; n * n];
+    let mut z_idx = 0usize;
+    for ch in 0..3 {
+        plane.fill(0);
+        for gy in 0..n {
+            for gx in 0..n {
+                let z = z_values[z_idx];
+                z_idx += 1;
+                let s = if (z & 1) == 0 {
+                    i32::from(z >> 1)
+                } else {
+                    -i32::from((z + 1) >> 1)
+                };
+                let pred = q5_planar_predictor(&plane, n, gx, gy);
+                let q5 = (pred + s).rem_euclid(32) as u8;
+                plane[gy * n + gx] = q5;
+                cells[gy * n + gx][ch] = dequantize_5bit(q5);
+            }
+        }
+    }
+
+    Ok(cells)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -563,5 +822,52 @@ mod tests {
                 decode_toned_field(&rgba, &field, &coords, 576, 576, Some(payload.len())).unwrap();
             assert_eq!(decoded, payload);
         }
+    }
+
+    #[test]
+    fn canonical_q5_delta_packer_round_trips_and_compresses_smooth_grids() {
+        let mut cells = Vec::with_capacity(32 * 32);
+        for gy in 0..32u8 {
+            for gx in 0..32u8 {
+                cells.push([gx.saturating_mul(8), gy.saturating_mul(8), 140]);
+            }
+        }
+        let packed = pack_q5_cells_delta(32, &cells).unwrap();
+        assert!(packed.len() < 900, "expected < 900 B, got {} B", packed.len());
+        let unpacked = unpack_q5_cells_delta(32, &packed).unwrap();
+        let expected: Vec<[u8; 3]> = cells
+            .iter()
+            .map(|c| {
+                [
+                    dequantize_5bit(quantize_5bit(c[0])),
+                    dequantize_5bit(quantize_5bit(c[1])),
+                    dequantize_5bit(quantize_5bit(c[2])),
+                ]
+            })
+            .collect();
+        assert_eq!(unpacked, expected);
+
+        // High-frequency worst-case jumps across all -16..=15 modulo-32 residuals
+        let mut wild = Vec::with_capacity(16 * 16);
+        for i in 0..(16 * 16) {
+            wild.push([
+                ((i * 97) & 0xFF) as u8,
+                ((i * 193 + 55) & 0xFF) as u8,
+                ((i * 41 + 211) & 0xFF) as u8,
+            ]);
+        }
+        let packed_wild = pack_q5_cells_delta(16, &wild).unwrap();
+        let unpacked_wild = unpack_q5_cells_delta(16, &packed_wild).unwrap();
+        let expected_wild: Vec<[u8; 3]> = wild
+            .iter()
+            .map(|c| {
+                [
+                    dequantize_5bit(quantize_5bit(c[0])),
+                    dequantize_5bit(quantize_5bit(c[1])),
+                    dequantize_5bit(quantize_5bit(c[2])),
+                ]
+            })
+            .collect();
+        assert_eq!(unpacked_wild, expected_wild);
     }
 }

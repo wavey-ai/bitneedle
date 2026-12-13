@@ -3,21 +3,20 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
+//! Decoder for Wavey 1.0 (`WVR1` + `WVA1`) picture records across PNG and
+//! optional lossless raster formats, including automatic Reed-Solomon rim
+//! self-healing and `WVG1` Cauchy audio-packet healing.
+
 use anyhow::{bail, Context, Result};
 use bytes2rgb::rgba_to_bytes as track_rgba_to_bytes;
-use bytes2rgb::{
-    decode_toned_field, decode_toned_spans, ToneField, ToneOrdering as BytesToneOrdering,
-    ToneSpan, TonedConfig,
-};
+use bytes2rgb::{decode_toned_field, ToneField};
+use record_core::q16_spiral::pitch_per_turn_q16_to_b_value;
 use record_core::{
     build_lead_in_spiral_indices, known_record_profile_names, normalize_record_profile_name,
     SpiralFamily, RECORD_STREAM_MAGIC,
 };
-use record_descriptor::{
-    resolve_tone_spans, RecordDescriptor, ToneOrdering as DescriptorToneOrdering,
-};
+use record_descriptor::{RecordDescriptor, WVR1_FLAG_CLOCKWISE};
 
-pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
 pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
 
 #[derive(Debug, Clone)]
@@ -31,40 +30,6 @@ pub struct DecodedRecord {
     pub record_profile: String,
     pub descriptor: RecordDescriptor,
     pub chunk_stream: DecodedChunkStream,
-}
-
-fn decode_toned_track_to_bytes(
-    track_data: &[u8],
-    tone_spans: &[record_descriptor::ToneSpanDescriptor],
-    expected_byte_length: Option<usize>,
-) -> Result<Vec<u8>> {
-    if tone_spans.is_empty() {
-        bail!("toned-v1 record descriptor has no tone spans");
-    }
-
-    let resolved = resolve_tone_spans(tone_spans, expected_byte_length)
-        .context("invalid toned-v1 carrier map")?;
-
-    let spans: Vec<ToneSpan> = resolved
-        .into_iter()
-        .map(|span| ToneSpan {
-            byte_offset: span.byte_offset,
-            byte_length: span.byte_length,
-            pixel_offset: span.pixel_offset,
-            pixel_count: span.pixel_count,
-            config: TonedConfig {
-                base: span.base,
-                luma_tolerance: span.luma_tolerance,
-                bits_per_pixel: u32::from(span.bits_per_pixel),
-                ordering: match span.ordering {
-                    DescriptorToneOrdering::BaseProximity => BytesToneOrdering::BaseProximity,
-                    DescriptorToneOrdering::ChromaProximity => BytesToneOrdering::ChromaProximity,
-                },
-            },
-        })
-        .collect();
-
-    decode_toned_spans(track_data, &spans).context("failed to decode toned-v1 groove pixels")
 }
 
 fn decode_field_toned_track_to_bytes(
@@ -106,22 +71,12 @@ fn decode_field_toned_track_to_bytes(
     .context("failed to decode toned-v3 groove pixels")
 }
 
-/// The magic a raw sidecar starts with. See [`load_record_rgba`].
 #[cfg(feature = "rgba")]
-pub const RGBA_SIDECAR_MAGIC: &[u8; 8] = b"BNRGBA\0\0";
+pub const RGBA_SIDECAR_MAGIC: &[u8; 8] = b"WVRGBA\0\0";
 
-/// How long the raw sidecar's header is: the magic, then the width and the
-/// height as little-endian `u32`.
 #[cfg(feature = "rgba")]
 pub const RGBA_SIDECAR_HEADER_LENGTH: usize = 16;
 
-/// A pressed record read back to pixels, whatever it was written as.
-///
-/// The format is identified by the bytes rather than by the caller. Every
-/// function in this crate that names a PNG takes this: PNG is what the
-/// press writes, and a record exported as TIFF or QOI is the same record
-/// with the same pixels in a different wrapper. Which wrappers a build
-/// understands is decided by its features.
 pub fn load_record_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     #[cfg(feature = "rgba")]
     if bytes.starts_with(RGBA_SIDECAR_MAGIC) {
@@ -130,11 +85,6 @@ pub fn load_record_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
 
     let image = match image::load_from_memory(bytes) {
         Ok(image) => image,
-        // TGA is the one format here that a reader cannot recognise: it
-        // opens with a length and a type byte and carries no magic at all,
-        // so a sniffer has nothing to match. It is tried by name when
-        // nothing else claims the bytes, and only then, because reading
-        // arbitrary bytes as TGA succeeds far too easily.
         #[cfg(feature = "tga")]
         Err(_) => image::load_from_memory_with_format(bytes, image::ImageFormat::Tga)
             .context("failed to decode record image")?,
@@ -146,18 +96,14 @@ pub fn load_record_rgba(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     .to_rgba8();
 
     let (width, height) = image.dimensions();
-
     Ok((width as usize, height as usize, image.into_raw()))
 }
 
-/// The raw sidecar: no container, so the header is the whole of what says
-/// how to read the bytes after it.
 #[cfg(feature = "rgba")]
 fn load_rgba_sidecar(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     if bytes.len() < RGBA_SIDECAR_HEADER_LENGTH {
         bail!("raw record is shorter than its own header");
     }
-
     let width = u32::from_le_bytes(bytes[8..12].try_into().expect("slice length")) as usize;
     let height = u32::from_le_bytes(bytes[12..16].try_into().expect("slice length")) as usize;
     let pixels = &bytes[RGBA_SIDECAR_HEADER_LENGTH..];
@@ -172,7 +118,6 @@ fn load_rgba_sidecar(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
             pixels.len()
         );
     }
-
     Ok((width, height, pixels.to_vec()))
 }
 
@@ -180,22 +125,39 @@ fn load_png_rgba(png_bytes: &[u8]) -> Result<(usize, usize, Vec<u8>)> {
     load_record_rgba(png_bytes)
 }
 
-fn descriptor_payload_len_from_prefix(prefix: &[u8]) -> Result<usize> {
+/// Peeks the total `WVR1` wire length (`32 + core_len + trailer_len + fec_parity_len`)
+/// from the 32-byte prefix. Even if 1–2 bytes inside the 32-byte prefix were
+/// scratched on the rim (failing `prefix_crc32`), peeking `core_len`, `trailer_len`,
+/// and `fec_parity_len` lets [`record_descriptor::decode_and_repair_record_descriptor_bytes`]
+/// lift the trailing RS parity block and self-heal the rim scratch!
+fn wvr1_total_wire_len_from_prefix(prefix: &[u8]) -> Result<usize> {
     if prefix.len() < record_descriptor::RECORD_DESCRIPTOR_PREFIX_LENGTH {
-        bail!("record descriptor prefix is too short");
+        bail!("WVR1 descriptor prefix is too short");
     }
-
-    if &prefix[..4] != record_descriptor::RECORD_DESCRIPTOR_MAGIC {
-        bail!("record descriptor magic mismatch");
+    if let Ok(parsed) = record_descriptor::decode_descriptor_prefix(prefix) {
+        return Ok(parsed.total_wire_len());
     }
-
-    let payload_len = u16::from_be_bytes(prefix[5..7].try_into().expect("slice length")) as usize;
-
-    if payload_len < record_descriptor::RECORD_DESCRIPTOR_PREFIX_LENGTH {
-        bail!("record descriptor payload length is invalid");
+    // Tolerate up to 2 corrupted magic bytes when trailing FEC parity is declared.
+    let magic_matches = prefix[..4]
+        .iter()
+        .zip(record_descriptor::RECORD_DESCRIPTOR_MAGIC)
+        .filter(|(a, b)| a == b)
+        .count();
+    if magic_matches < 2 {
+        bail!("record descriptor magic mismatch (expected WVR1)");
     }
-
-    Ok(payload_len)
+    let core_len = usize::from(u16::from_be_bytes([prefix[8], prefix[9]]));
+    let trailer_len = usize::from(u16::from_be_bytes([prefix[10], prefix[11]]));
+    let fec_len = usize::from(u16::from_be_bytes([prefix[22], prefix[23]]));
+    let total = record_descriptor::RECORD_DESCRIPTOR_PREFIX_LENGTH
+        .checked_add(core_len)
+        .and_then(|v| v.checked_add(trailer_len))
+        .and_then(|v| v.checked_add(fec_len))
+        .context("WVR1 wire length overflow")?;
+    if core_len < 4 || fec_len < 2 {
+        bail!("WVR1 prefix CRC32 mismatch with no valid FEC recovery tail");
+    }
+    Ok(total)
 }
 
 fn descriptor_from_rgba(
@@ -221,7 +183,7 @@ fn descriptor_from_rgba(
             return Ok(found);
         }
     }
-    bail!("failed to infer record profile from descriptor spirals")
+    bail!("failed to infer record profile from WVR1 descriptor spirals")
 }
 
 fn record_descriptor_bytes_from_rgba(
@@ -233,58 +195,49 @@ fn record_descriptor_bytes_from_rgba(
     let lead_in_indices =
         build_lead_in_spiral_indices(width, height, record_profile, None, None, None)?;
 
-    // The prefix comes out of the lead-in alone, and it carries the radius the
-    // cut stopped at. That has to be read before the lead-out can be walked:
-    // the band widens into whatever room the programme left, so its geometry
-    // is a consequence of the cut rather than a constant. The prefix is 29
-    // bytes against a lead-in of some thousands of pixels, so it is never in
-    // the part of the stream that spills.
     let prefix_bytes = record_descriptor::metadata_bytes_from_rgba(
         rgba,
         &lead_in_indices,
         record_descriptor::RECORD_DESCRIPTOR_PREFIX_LENGTH,
-        "record descriptor prefix",
+        "WVR1 descriptor prefix",
     )?;
 
-    let payload_len = descriptor_payload_len_from_prefix(&prefix_bytes)?;
+    let total_wire_len = wvr1_total_wire_len_from_prefix(&prefix_bytes)?;
     let lead_in_capacity =
         record_descriptor::metadata_byte_capacity_for_pixel_count(lead_in_indices.len());
 
-    // The lead-in holds 2 428 bytes on an LP and a toned record's descriptor
-    // weighs ~700 bytes, so this is the path an ordinary record takes.
-    if payload_len <= lead_in_capacity {
+    if total_wire_len <= lead_in_capacity {
         return record_descriptor::metadata_bytes_from_rgba(
             rgba,
             &lead_in_indices,
-            payload_len,
-            "record descriptor",
+            total_wire_len,
+            "WVR1 descriptor",
         );
     }
 
-    // The record that overran it. The rest sits in the trailer, read with the
-    // same self-bootstrapping 2-2-2 RGB-LSB coding as the lead-in.
     let head = record_descriptor::metadata_bytes_from_rgba(
         rgba,
         &lead_in_indices,
         lead_in_capacity,
-        "record descriptor",
+        "WVR1 descriptor head",
     )?;
 
-    let cut_inner_radius = match u16::from_be_bytes([prefix_bytes[19], prefix_bytes[20]]) {
+    let cut_inner_radius = match u16::from_be_bytes([prefix_bytes[20], prefix_bytes[21]]) {
         0 => None,
         radius => Some(i32::from(radius)),
     };
-    let main_b_value = f64::from_be_bytes(
-        prefix_bytes[11..19]
-            .try_into()
-            .context("record descriptor prefix has no main-groove b_value")?,
-    );
-    let clockwise = record_descriptor::spiral_clockwise_from_partial_stream(&head).unwrap_or(false);
+    let base_pitch_q16 = u32::from_be_bytes([
+        prefix_bytes[16],
+        prefix_bytes[17],
+        prefix_bytes[18],
+        prefix_bytes[19],
+    ]);
+    let main_b_value = pitch_per_turn_q16_to_b_value(base_pitch_q16);
+    let clockwise = (prefix_bytes[5] & WVR1_FLAG_CLOCKWISE) != 0;
     let spiral_family = record_descriptor::spiral_family_from_partial_stream(&head)
         .unwrap_or(record_core::SpiralFamily::Archimedean);
-    // The trailer lies where the record's own lead-out geometry put it.
-    let revision = record_descriptor::lead_out_geometry_revision_from_partial_stream(&head);
-    let trailer_indices = record_core::build_run_out_spiral_indices_at(
+
+    let trailer_indices = record_core::build_run_out_spiral_indices(
         width,
         height,
         main_b_value,
@@ -292,15 +245,14 @@ fn record_descriptor_bytes_from_rgba(
         record_profile,
         cut_inner_radius,
         clockwise,
-        revision,
     )?;
 
     let mut bytes = head;
     bytes.extend_from_slice(&record_descriptor::metadata_bytes_from_rgba(
         rgba,
         &trailer_indices,
-        payload_len - lead_in_capacity,
-        "record descriptor trailer",
+        total_wire_len - lead_in_capacity,
+        "WVR1 descriptor trailer",
     )?);
 
     Ok(bytes)
@@ -314,11 +266,7 @@ fn decode_record_groove_to_track_data(
     record_profile: &str,
     b_value: f64,
     spiral_family: &SpiralFamily,
-    // Read off the descriptor, never assumed: a groove has to be retraced
-    // with the hand it was cut with or the pixels come back in the wrong
-    // order — which is not a wrong picture, it is a wrong stream.
     clockwise: bool,
-    // The lead-out geometry revision sets the programme floor the mask stops at.
     revision: u8,
 ) -> Result<(Vec<u8>, usize, Vec<usize>)> {
     let expected_rgba_len = width
@@ -349,15 +297,12 @@ fn decode_record_groove_to_track_data(
         let rgba_index = pixel_index
             .checked_mul(4)
             .context("groove RGBA index overflow")?;
-
         if rgba_index + 3 >= rgba.len() {
             bail!("groove pixel index is outside RGBA buffer");
         }
-
         if rgba[rgba_index + 3] == 0 {
             break;
         }
-
         track_data.extend_from_slice(&rgba[rgba_index..rgba_index + 4]);
         lifted_indices.push(pixel_index);
     }
@@ -367,7 +312,6 @@ fn decode_record_groove_to_track_data(
     }
 
     let pixel_count = track_data.len() / 4;
-
     Ok((track_data, pixel_count, lifted_indices))
 }
 
@@ -405,9 +349,6 @@ pub fn decode_record_png_to_chunk_stream_for_profile_with_length(
     chunk_stream_from_rgba(&rgba, width, height, &profile, &descriptor, byte_length)
 }
 
-/// The chunk stream of a record whose pixels are decoded and whose descriptor
-/// is read, so neither is done twice. `record_profile` is the normalized
-/// profile the descriptor was checked against.
 fn chunk_stream_from_rgba(
     rgba: &[u8],
     width: usize,
@@ -429,12 +370,9 @@ fn chunk_stream_from_rgba(
         descriptor.lead_out_geometry_revision,
     )?;
 
-    let bytes = match descriptor.payload_encoding.as_str() {
+    let mut bytes = match descriptor.payload_encoding.as_str() {
         record_core::PAYLOAD_ENCODING_RGB => {
             track_rgba_to_bytes(&track_data, resolved_byte_length)?
-        }
-        PAYLOAD_ENCODING_TONED_V1 => {
-            decode_toned_track_to_bytes(&track_data, &descriptor.tone_spans, resolved_byte_length)?
         }
         PAYLOAD_ENCODING_TONED_V3 => {
             let field = descriptor
@@ -456,7 +394,22 @@ fn chunk_stream_from_rgba(
     if bytes.len() < RECORD_STREAM_MAGIC.len()
         || &bytes[..RECORD_STREAM_MAGIC.len()] != RECORD_STREAM_MAGIC
     {
-        bail!("decoded groove does not start with BRS1 record stream magic");
+        bail!("decoded groove does not start with WVA1 record stream magic");
+    }
+
+    // If any FrameHeaderV2 packet suffered byte corruption inside a valid pixel window
+    // and a clean WVG1 Cauchy FEC gap ring is present, heal the packet payload in place!
+    if let Ok((ranges, (healed_stream, healed_count))) = record_core::chunk_all_ranges(&bytes)
+        .and_then(|r| record_core::parse_and_heal_record_stream(&bytes).map(|h| (r, h)))
+    {
+        if healed_count > 0 && ranges.len() == healed_stream.chunks.len() {
+            for (range, chunk) in ranges.iter().zip(&healed_stream.chunks) {
+                if range.payload_end - range.payload_start == chunk.payload.len() {
+                    bytes[range.payload_start..range.payload_end]
+                        .copy_from_slice(&chunk.payload);
+                }
+            }
+        }
     }
 
     Ok(DecodedChunkStream { bytes, pixel_count })
@@ -476,7 +429,6 @@ pub fn decode_record_png_to_chunk_stream_with_length(
     let (width, height, rgba) = load_png_rgba(png_bytes)?;
     let (profile, descriptor, _) = descriptor_from_rgba(&rgba, width, height, None)?;
     let decoded = chunk_stream_from_rgba(&rgba, width, height, &profile, &descriptor, byte_length)?;
-
     Ok((profile, decoded))
 }
 
@@ -500,67 +452,194 @@ pub fn decode_record_png(png_bytes: &[u8]) -> Result<DecodedRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes2rgb::encode_toned_field;
+    use record_core::chunk::{encode_wva1_packet, WvaPacketHeaderSpec};
+    use record_core::{
+        encode_record_stream_metadata, PayloadDescriptor, PayloadEntryDescriptor,
+        RecordStreamMetadata, TrackDescriptor, RECORD_STREAM_METADATA_VERSION,
+    };
 
-    #[test]
-    fn scoped_reads_preserve_headers_and_programme_bytes() {
-        let png = include_bytes!("../../goldenfiles/records/lori-asha-westside-single45-hq/lori-asha-westside-single45-hq.record.png");
-        let (profile, descriptor) = decode_record_descriptor_from_png(png, None).unwrap();
-        assert_eq!(profile, infer_record_profile_from_png(png).unwrap());
-        assert_eq!(
-            descriptor,
-            decode_record_descriptor_from_png(png, Some(&profile))
-                .unwrap()
-                .1
-        );
-        let (_, encoded) = decode_record_descriptor_bytes_from_png(png, None).unwrap();
-        assert_eq!(
-            descriptor,
-            record_descriptor::decode_record_descriptor_bytes(&encoded).unwrap()
-        );
-        let decoded = decode_record_png(png).unwrap();
-        let chunks = decode_record_png_to_chunk_stream_for_profile(png, &profile).unwrap();
-        assert_eq!(decoded.chunk_stream.bytes, chunks.bytes);
-        assert!(record_core::parse_record_stream(&chunks.bytes).is_ok());
+    fn paint_6bpp(rgba: &mut [u8], indices: &[usize], bytes: &[u8]) {
+        let mut acc = 0u32;
+        let mut acc_bits = 0u32;
+        let mut px_pos = 0usize;
+        for &b in bytes {
+            acc = (acc << 8) | u32::from(b);
+            acc_bits += 8;
+            while acc_bits >= 6 {
+                let sym = (acc >> (acc_bits - 6)) & 0x3F;
+                acc_bits -= 6;
+                acc &= (1 << acc_bits) - 1;
+                let at = indices[px_pos] * 4;
+                rgba[at] = (128 & !3) | (((sym >> 4) & 3) as u8);
+                rgba[at + 1] = (128 & !3) | (((sym >> 2) & 3) as u8);
+                rgba[at + 2] = (128 & !3) | ((sym & 3) as u8);
+                rgba[at + 3] = 255;
+                px_pos += 1;
+            }
+        }
+        if acc_bits > 0 {
+            let sym = (acc << (6 - acc_bits)) & 0x3F;
+            let at = indices[px_pos] * 4;
+            rgba[at] = (128 & !3) | (((sym >> 4) & 3) as u8);
+            rgba[at + 1] = (128 & !3) | (((sym >> 2) & 3) as u8);
+            rgba[at + 2] = (128 & !3) | ((sym & 3) as u8);
+            rgba[at + 3] = 255;
+        }
+    }
 
-        let (width, height, mut rgba) = load_png_rgba(png).unwrap();
-        let (_, _, indices) = decode_record_groove_to_track_data(
-            &rgba,
-            width,
-            height,
-            &profile,
-            descriptor.b_value(),
-            &descriptor.spiral_family,
-            descriptor.spiral_clockwise,
-            descriptor.lead_out_geometry_revision,
-        )
-        .unwrap();
-        rgba[indices[0] * 4 + 3] = 0;
-        let mut damaged = Vec::new();
-        let mut encoder = png::Encoder::new(&mut damaged, width as u32, height as u32);
+    fn encode_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .unwrap()
-            .write_image_data(&rgba)
-            .unwrap();
-        assert_eq!(
-            decode_record_descriptor_from_png(&damaged, None).unwrap().1,
-            descriptor
+        encoder.write_header().unwrap().write_image_data(rgba).unwrap();
+        out
+    }
+
+    #[test]
+    fn decodes_wvr1_and_wva1_toned_v3_png_and_self_heals_rim_scratches() {
+        let (w, h) = (576, 576);
+        let mut rgba = vec![40u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+
+        let audio_pkt = b"opus-dubplate-packet-bytes".to_vec();
+        let meta = RecordStreamMetadata {
+            version: RECORD_STREAM_METADATA_VERSION,
+            encrypted: false,
+            nte1: None,
+            payload_descriptors: vec![PayloadDescriptor {
+                container: "OPUS".to_owned(),
+                codec: Some("OPUS".to_owned()),
+                sample_rate: Some(48_000),
+                channels: Some(2),
+                block_samples: Some(960),
+                output_offset_samples: Some(0),
+                output_samples: Some(960),
+                codec_metadata: None,
+            }],
+            payload_entries: vec![PayloadEntryDescriptor {
+                byte_length: audio_pkt.len(),
+                payload_descriptor_index: 0,
+            }],
+            tracks: vec![TrackDescriptor {
+                title: "Dubplate 1.0".to_owned(),
+                first_revolution_index: 0,
+                revolution_count: 1,
+            }],
+            track_gaps: vec![],
+        };
+        let meta_bytes = encode_record_stream_metadata(&meta).unwrap();
+        let mut wva1 = Vec::new();
+        wva1.extend_from_slice(b"WVA1");
+        wva1.extend_from_slice(&(meta_bytes.len() as u32).to_be_bytes());
+        wva1.extend_from_slice(&meta_bytes);
+        wva1.extend_from_slice(
+            &encode_wva1_packet(
+                WvaPacketHeaderSpec {
+                    frame_count: 960,
+                    ..WvaPacketHeaderSpec::default()
+                },
+                &audio_pkt,
+            )
+            .unwrap(),
         );
-        assert!(decode_record_png(&damaged).is_err());
-    }
 
-    #[test]
-    fn rejects_non_brs1_groove_bytes() {
-        let track_data = vec![b'X', b'X', b'X', 255, b'X', 0, 0, 255];
-        let bytes = track_rgba_to_bytes(&track_data, None).unwrap();
+        let base_pitch_q16 = 131_072u32;
+        let b_val = pitch_per_turn_q16_to_b_value(base_pitch_q16);
+        let tf_desc = record_descriptor::ToneFieldDescriptor {
+            grid_size: 1,
+            bits_per_pixel: 16,
+            feedback_q8: 168,
+            gap_lightness_q8: 0,
+            raw_8bit_cells: true,
+            cells: vec![[32, 34, 40]],
+            gap_switch_offsets: vec![],
+        };
+        let desc = RecordDescriptor {
+            version: 1,
+            checksum_protected: true,
+            b_value_bits: b_val.to_bits(),
+            base_pitch_q16,
+            cut_inner_radius: 260,
+            silent_groove_b_value_bits: b_val.to_bits(),
+            silent_pitch_q16: base_pitch_q16,
+            fec_parity_len: 64,
+            spiral_family: SpiralFamily::Archimedean,
+            spiral_clockwise: false,
+            record_profile: "single45".to_owned(),
+            stream_byte_length: wva1.len(),
+            payload_encoding: "toned-v3".to_owned(),
+            title: Some("Dubplate 1.0".to_owned()),
+            artist: Some("Wavey".to_owned()),
+            release_id: None,
+            catalog_number: None,
+            label: None,
+            artwork_credit: None,
+            canonical_url: None,
+            license: None,
+            created_at: None,
+            copyright_year: None,
+            copyright_holder: None,
+            signed_release_reference: None,
+            bsc_pointer: None,
+            tone_field: Some(tf_desc.clone()),
+            seek_points: vec![],
+            waveform_overview: None,
+            encryption_params: None,
+            cache_encryption: None,
+            chain_anchor: None,
+            additional_signatures: vec![],
+            isrcs: vec![],
+            upc: None,
+            deferred_attestation: None,
+            lead_out_geometry_revision: 4,
+            run_out_tone: None,
+            silent_groove: None,
+            playback_speed: None,
+            playback_rpm_centi: None,
+            side_topology: None,
+            centre_hole: None,
+            matrix_number: None,
+            composition_copyright: None,
+            track_credits: vec![],
+            press_isrcs: vec![],
+            press_upc: None,
+            release_date: None,
+            iswcs: vec![],
+            content_advisory: None,
+            genre: None,
+            language: None,
+        };
+        let wvr1 = record_descriptor::encode_record_descriptor_bytes(&desc).unwrap();
+        let lead_in = build_lead_in_spiral_indices(w, h, "single45", None, None, None).unwrap();
+        paint_6bpp(&mut rgba, &lead_in, &wvr1);
 
-        assert_ne!(&bytes[..4], RECORD_STREAM_MAGIC);
-    }
+        let mask = record_core::build_spiral_mask(w, h, b_val, "single45", None, None, None).unwrap();
+        let field = record_descriptor::tone_field_from_map(&tf_desc);
+        let needed = field.pixel_count(wva1.len());
+        let coords: Vec<(usize, usize)> = mask.ordered_pixel_indices[..needed]
+            .iter()
+            .map(|&idx| (idx % w, idx / w))
+            .collect();
+        let painted = encode_toned_field(&wva1, &field, &coords, w, h).unwrap();
+        for (i, &px_idx) in mask.ordered_pixel_indices[..needed].iter().enumerate() {
+            rgba[px_idx * 4..px_idx * 4 + 4].copy_from_slice(&painted[i * 4..i * 4 + 4]);
+        }
 
-    #[test]
-    fn toned_v1_is_explicitly_not_legacy_decoded() {
-        assert_eq!(PAYLOAD_ENCODING_TONED_V1, "toned-v1");
+        // Scratch 12 consecutive rim pixels right inside the WVR1 core!
+        for &px_idx in &lead_in[60..72] {
+            rgba[px_idx * 4] ^= 3;
+            rgba[px_idx * 4 + 1] ^= 3;
+            rgba[px_idx * 4 + 2] ^= 3;
+        }
+
+        let png = encode_rgba_png(w, h, &rgba);
+        let decoded = decode_record_png(&png).unwrap();
+        assert_eq!(decoded.record_profile, "single45");
+        assert_eq!(decoded.descriptor.title.as_deref(), Some("Dubplate 1.0"));
+        assert_eq!(decoded.chunk_stream.bytes, wva1);
     }
 }

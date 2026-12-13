@@ -4,21 +4,24 @@
 // Commercial licensing: label@yl.vin
 
 mod regions;
-pub use regions::record_png_carrier_regions_json;
+pub use regions::{live_groove_pixels, record_png_carrier_regions_json};
 
 use anyhow::{bail, Context, Result};
 use base64::{engine::general_purpose, Engine as _};
+use flate2::{read::DeflateDecoder, write::DeflateEncoder, Compression as FlateCompression};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{load_from_memory, ExtendedColorType, ImageEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::io::{Read, Write};
 
-pub const SIDECAR_MAGIC: &[u8; 4] = b"BSC1";
+pub const SIDECAR_MAGIC: &[u8; 4] = b"WVS1";
 pub const SIDECAR_CONTAINER_VERSION: u8 = 1;
 pub const SIDECAR_POINTER_VERSION: u8 = 1;
 pub const SIDECAR_POINTER_LENGTH: usize = 48;
+pub const DEFAULT_SIDECAR_FEC_PARITY_BYTES: usize = 32;
+pub const MAX_SIDECAR_FEC_PARITY_BYTES: usize = 510;
 pub const SIDECAR_POINTER_SCHEME_PAIRSIGN_SAFE_LUMA_V2: u8 = 1;
 pub const SIDECAR_POINTER_CARRIER_LABEL: u8 = 0x01;
 pub const SIDECAR_POINTER_CARRIER_INTERGROOVE: u8 = 0x02;
@@ -36,30 +39,41 @@ pub const SIDECAR_DEFAULT_SEED: u32 = 0x4b50_4752;
 pub const SIDECAR_PAIR_SIGN_DELTA: i16 = 4;
 pub const SIDECAR_PAIR_MAGNITUDE_DELTA: i16 = 12;
 pub const SIDECAR_PAIR_MAGNITUDE_THRESHOLD: f64 = 16.0;
+/// Exact Rec. 709 integer `Q8` threshold (`16 * 256 = 4096`) matching
+/// `bytes2rgb::luma_rec709_q8` (`54*R + 183*G + 19*B`).
+pub const SIDECAR_PAIR_MAGNITUDE_THRESHOLD_Q8: u32 = 4096;
 pub const SIDECAR_SAFE_V2_MIN_SCORE: u16 = 20;
 pub const SIDECAR_TYPE_OPAQUE: u8 = 0;
 pub const SIDECAR_TYPE_UTF8_TEXT: u8 = 1;
 pub const SIDECAR_TYPE_IMAGE: u8 = 2;
 pub const SIDECAR_TYPE_JSON: u8 = 3;
+pub const SIDECAR_TYPE_TAPE_CAPSULE: u8 = 4;
+pub const SIDECAR_TYPE_PQ_SIGNATURE_TAIL: u8 = 5;
+pub const SIDECAR_TYPE_WAVEFORM_SKWV: u8 = 6;
 pub const SIDECAR_CODEC_RAW: u8 = 0;
-pub const SIDECAR_CODEC_BROTLI: u8 = 1;
+pub const SIDECAR_CODEC_DEFLATE_RAW: u8 = 1;
 pub const SIDECAR_CODEC_ZSTD: u8 = 2;
 pub const SIDECAR_CODEC_AVIF: u8 = 3;
 pub const SIDECAR_RAW_LENGTH_ABSENT: u32 = u32::MAX;
-pub const DISPLAY_HEADER_MAGIC: &[u8; 4] = b"BDH1";
+pub const DISPLAY_HEADER_MAGIC: &[u8; 4] = b"WVD1";
 pub const DISPLAY_HEADER_VERSION: u8 = 1;
-pub const DISPLAY_HEADER_LENGTH: usize = 128;
-pub const DISPLAY_HEADER_NAME: &str = "bitneedle-display-header.bin";
-pub const DISPLAY_HEADER_MIME: &str = "application/vnd.bitneedle.display-header";
-pub const PACKAGE_METADATA_ITEM_NAME: &str = "bitneedle-package-metadata.json";
-pub const PACKAGE_METADATA_MIME: &str = "application/vnd.bitneedle.package-metadata+json";
+pub const DISPLAY_HEADER_LENGTH: usize = 32;
+pub const DISPLAY_HEADER_NAME: &str = "wavey-display-header.bin";
+pub const DISPLAY_HEADER_MIME: &str = "application/vnd.wavey.display-header";
+pub const PACKAGE_METADATA_ITEM_NAME: &str = "wavey-package-metadata.json";
+pub const PACKAGE_METADATA_MIME: &str = "application/vnd.wavey.package-metadata+json";
 pub const PACKAGE_PHOTO_MIME: &str = "image/avif";
 pub const PACKAGE_COVER_ITEM_NAME: &str = "album-cover.avif";
-const DISPLAY_HEADER_FLAG_COVER_SHOWN: u16 = 1 << 0;
-const DISPLAY_HEADER_FLAG_COVER_EFFECTS: u16 = 1 << 1;
-const DISPLAY_HEADER_FLAG_COVER_RGB_GRAIN: u16 = 1 << 2;
-const DISPLAY_HEADER_FLAG_INNER_SLEEVE_SHOWN: u16 = 1 << 3;
-const DISPLAY_HEADER_FLAG_COVER_EMBEDDED: u16 = 1 << 4;
+pub const DISPLAY_HEADER_FLAG_COVER_SHOWN: u8 = 1 << 0;
+pub const DISPLAY_HEADER_FLAG_COVER_EFFECTS: u8 = 1 << 1;
+pub const DISPLAY_HEADER_FLAG_COVER_RGB_GRAIN: u8 = 1 << 2;
+pub const DISPLAY_HEADER_FLAG_INNER_SLEEVE_SHOWN: u8 = 1 << 3;
+pub const DISPLAY_HEADER_FLAG_COVER_EMBEDDED: u8 = 1 << 4;
+pub const DISPLAY_HEADER_KNOWN_FLAGS: u8 = DISPLAY_HEADER_FLAG_COVER_SHOWN
+    | DISPLAY_HEADER_FLAG_COVER_EFFECTS
+    | DISPLAY_HEADER_FLAG_COVER_RGB_GRAIN
+    | DISPLAY_HEADER_FLAG_INNER_SLEEVE_SHOWN
+    | DISPLAY_HEADER_FLAG_COVER_EMBEDDED;
 const DEFAULT_COVER_POSTERIZE_LEVELS: f64 = 64.0;
 const DEFAULT_COVER_SATURATION: f64 = 2.0;
 const DEFAULT_COVER_CONTRAST: f64 = 1.3;
@@ -87,7 +101,10 @@ pub struct SidecarRenderSummary {
     pub scheme: String,
     pub carriers: Vec<String>,
     pub seed: u32,
-    pub bsc1_bytes: usize,
+    #[serde(alias = "bsc1Bytes")]
+    pub wvs1_bytes: usize,
+    #[serde(default)]
+    pub fec_parity_bytes: usize,
     pub sha256: String,
     pub carrier_pixels: usize,
     pub carrier_pairs: usize,
@@ -103,8 +120,10 @@ pub struct SidecarRenderOptions {
     pub label_tuning: Option<SidecarLabelTuningOptions>,
     pub seed: Option<u32>,
     pub carriers: Option<Vec<String>>,
-    pub bsc1_base64: Option<String>,
+    #[serde(alias = "bsc1Base64")]
+    pub wvs1_base64: Option<String>,
     pub items: Option<Vec<SidecarItemInput>>,
+    pub fec_parity_bytes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -342,7 +361,8 @@ pub struct PackageQuantizerTrialInput {
     pub fits: Option<bool>,
     pub budget_bytes: Option<serde_json::Value>,
     pub contribution_bytes: Option<serde_json::Value>,
-    pub bsc1_bytes: Option<serde_json::Value>,
+    #[serde(alias = "bsc1Bytes")]
+    pub wvs1_bytes: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -361,7 +381,8 @@ pub struct PackageQuantizerSearchPlan {
 #[serde(rename_all = "camelCase")]
 pub struct PackageFitBudgetInput {
     pub capacity: Option<serde_json::Value>,
-    pub base_bsc1_bytes: Option<serde_json::Value>,
+    #[serde(alias = "baseBsc1Bytes")]
+    pub base_wvs1_bytes: Option<serde_json::Value>,
     pub photo_count: Option<serde_json::Value>,
 }
 
@@ -369,7 +390,7 @@ pub struct PackageFitBudgetInput {
 #[serde(rename_all = "camelCase")]
 pub struct PackageFitBudget {
     pub capacity: u64,
-    pub base_bsc1_bytes: u64,
+    pub base_wvs1_bytes: u64,
     pub available_bytes: u64,
     pub remaining_bytes: u64,
     pub cover_budget_bytes: u64,
@@ -383,7 +404,8 @@ pub struct PackageSidecarRenderOptionsInput {
     pub seed: Option<serde_json::Value>,
     pub capacity_bytes: Option<serde_json::Value>,
     pub payload_bytes: Option<serde_json::Value>,
-    pub bsc1_base64: Option<String>,
+    #[serde(alias = "bsc1Base64")]
+    pub wvs1_base64: Option<String>,
     pub items: Option<serde_json::Value>,
 }
 
@@ -393,7 +415,9 @@ pub struct SidecarDecodeResult {
     pub ok: bool,
     pub descriptor: serde_json::Value,
     pub validation: SidecarContainerValidation,
-    pub bsc1_byte_length: usize,
+    pub wvs1_byte_length: usize,
+    #[serde(default)]
+    pub fec_parity_byte_length: usize,
     pub sha256: String,
     pub carrier_pixels: usize,
     pub carrier_pairs: usize,
@@ -435,19 +459,27 @@ pub struct SidecarCapacity {
     pub by_carrier: Vec<(String, usize)>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarHeaderPointer {
     pub scheme: String,
     pub carriers: Vec<SidecarCarrier>,
     pub seed: u32,
     pub length: usize,
+    pub fec_parity_len: usize,
     pub sha256: String,
     pub sha256_bytes: [u8; 32],
+}
+
+impl SidecarHeaderPointer {
+    pub fn carrier_byte_length(&self) -> usize {
+        self.length.saturating_add(self.fec_parity_len)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct PreparedSidecar {
     pub bytes: Vec<u8>,
+    pub fec_parity_len: Option<usize>,
     pub scheme: String,
     pub label_tuning: Option<PreparedSidecarLabelTuning>,
     pub carriers: Vec<SidecarCarrier>,
@@ -540,7 +572,7 @@ impl SidecarCarrier {
 /// The reserved item name the sidecar's own attestation is stored under.
 pub const SIDECAR_ATTESTATION_ITEM_NAME: &str = "attestation";
 
-const SIDECAR_ATTESTATION_DOMAIN: &[u8] = b"bitneedle.record-sidecar.attestation.v1";
+const SIDECAR_ATTESTATION_DOMAIN: &[u8] = b"wavey.record.sidecar-attestation.v1\0";
 
 /// What the sidecar's attestation signs.
 ///
@@ -706,6 +738,9 @@ pub fn sidecar_type_name(item_type: u8) -> String {
         SIDECAR_TYPE_UTF8_TEXT => "utf8Text".to_string(),
         SIDECAR_TYPE_IMAGE => "image".to_string(),
         SIDECAR_TYPE_JSON => "json".to_string(),
+        SIDECAR_TYPE_TAPE_CAPSULE => "tapeCapsule".to_string(),
+        SIDECAR_TYPE_PQ_SIGNATURE_TAIL => "pqSignatureTail".to_string(),
+        SIDECAR_TYPE_WAVEFORM_SKWV => "waveformSkwv".to_string(),
         value => format!("private:{value}"),
     }
 }
@@ -713,7 +748,7 @@ pub fn sidecar_type_name(item_type: u8) -> String {
 pub fn sidecar_codec_name(codec: u8) -> String {
     match codec {
         SIDECAR_CODEC_RAW => "raw".to_string(),
-        SIDECAR_CODEC_BROTLI => "brotli".to_string(),
+        SIDECAR_CODEC_DEFLATE_RAW => "deflate-raw".to_string(),
         SIDECAR_CODEC_ZSTD => "zstd".to_string(),
         SIDECAR_CODEC_AVIF => "avif".to_string(),
         value => format!("private:{value}"),
@@ -754,6 +789,15 @@ pub fn parse_sidecar_item_type(value: &serde_json::Value) -> Result<u8> {
             ("image", SIDECAR_TYPE_IMAGE),
             ("photo", SIDECAR_TYPE_IMAGE),
             ("json", SIDECAR_TYPE_JSON),
+            ("tapecapsule", SIDECAR_TYPE_TAPE_CAPSULE),
+            ("tape", SIDECAR_TYPE_TAPE_CAPSULE),
+            ("drm", SIDECAR_TYPE_TAPE_CAPSULE),
+            ("pqsignaturetail", SIDECAR_TYPE_PQ_SIGNATURE_TAIL),
+            ("pqsignature", SIDECAR_TYPE_PQ_SIGNATURE_TAIL),
+            ("mldsa65", SIDECAR_TYPE_PQ_SIGNATURE_TAIL),
+            ("waveformskwv", SIDECAR_TYPE_WAVEFORM_SKWV),
+            ("skwv", SIDECAR_TYPE_WAVEFORM_SKWV),
+            ("waveform", SIDECAR_TYPE_WAVEFORM_SKWV),
         ],
     )
 }
@@ -765,8 +809,8 @@ pub fn parse_sidecar_codec(value: &serde_json::Value) -> Result<u8> {
         &[
             ("raw", SIDECAR_CODEC_RAW),
             ("none", SIDECAR_CODEC_RAW),
-            ("brotli", SIDECAR_CODEC_BROTLI),
-            ("br", SIDECAR_CODEC_BROTLI),
+            ("deflateraw", SIDECAR_CODEC_DEFLATE_RAW),
+            ("deflate", SIDECAR_CODEC_DEFLATE_RAW),
             ("zstd", SIDECAR_CODEC_ZSTD),
             ("zstandard", SIDECAR_CODEC_ZSTD),
             ("avif", SIDECAR_CODEC_AVIF),
@@ -775,13 +819,51 @@ pub fn parse_sidecar_codec(value: &serde_json::Value) -> Result<u8> {
 }
 
 pub fn validate_sidecar_registry_ranges(item_type: u8, codec: u8) -> Result<()> {
-    if (4..=31).contains(&item_type) {
+    if (7..=31).contains(&item_type) {
         bail!("sidecar item type {item_type} is reserved");
     }
     if (4..=31).contains(&codec) {
         bail!("sidecar codec {codec} is reserved");
     }
     Ok(())
+}
+
+/// Compresses `raw` using RFC 1951 raw DEFLATE (`DecompressionStream('deflate-raw')`).
+pub fn compress_deflate_raw(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), FlateCompression::best());
+    encoder
+        .write_all(raw)
+        .context("failed to write bytes to DeflateRaw encoder")?;
+    encoder
+        .finish()
+        .context("failed to finalize DeflateRaw stream")
+}
+
+/// Decompresses an RFC 1951 raw DEFLATE payload with a 16 MiB safety cap.
+pub fn decompress_deflate_raw(stored: &[u8], raw_byte_length: u32) -> Result<Vec<u8>> {
+    const MAX_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
+    let limit = if raw_byte_length != SIDECAR_RAW_LENGTH_ABSENT {
+        u64::from(raw_byte_length).min(MAX_DECOMPRESSED_BYTES)
+    } else {
+        MAX_DECOMPRESSED_BYTES
+    };
+    let reader = DeflateDecoder::new(stored);
+    let mut limited = reader.take(limit.saturating_add(1));
+    let mut out = Vec::new();
+    limited
+        .read_to_end(&mut out)
+        .context("failed to decompress DeflateRaw sidecar item")?;
+    if out.len() as u64 > limit {
+        bail!("decompressed DeflateRaw sidecar item exceeds safety limit ({limit} bytes)");
+    }
+    if raw_byte_length != SIDECAR_RAW_LENGTH_ABSENT && out.len() != raw_byte_length as usize {
+        bail!(
+            "decoded DeflateRaw item length {} does not match declared raw length {}",
+            out.len(),
+            raw_byte_length
+        );
+    }
+    Ok(out)
 }
 
 pub fn validate_sidecar_name(value: &str, label: &str) -> Result<()> {
@@ -832,6 +914,17 @@ pub fn validate_sidecar_item_payload(
         serde_json::from_slice::<serde_json::Value>(stored)
             .context("raw JSON sidecar item is not valid JSON")?;
     }
+    if codec == SIDECAR_CODEC_DEFLATE_RAW {
+        let decoded = decompress_deflate_raw(stored, raw_byte_length)?;
+        if item_type == SIDECAR_TYPE_UTF8_TEXT {
+            std::str::from_utf8(&decoded)
+                .context("DeflateRaw UTF-8 text sidecar item is not valid UTF-8")?;
+        }
+        if item_type == SIDECAR_TYPE_JSON {
+            serde_json::from_slice::<serde_json::Value>(&decoded)
+                .context("DeflateRaw JSON sidecar item is not valid JSON")?;
+        }
+    }
     if item_type == SIDECAR_TYPE_IMAGE && codec == SIDECAR_CODEC_AVIF {
         if !looks_like_avif(stored) {
             bail!("AVIF sidecar image does not look like an AVIF file");
@@ -848,32 +941,10 @@ pub fn default_sidecar_mime(item_type: u8, codec: u8) -> &'static str {
         (SIDECAR_TYPE_UTF8_TEXT, _) => "text/plain;charset=utf-8",
         (SIDECAR_TYPE_JSON, _) => "application/json",
         (SIDECAR_TYPE_IMAGE, SIDECAR_CODEC_AVIF) => "image/avif",
+        (SIDECAR_TYPE_TAPE_CAPSULE, _) => "application/vnd.wavey.tape-capsule",
+        (SIDECAR_TYPE_PQ_SIGNATURE_TAIL, _) => "application/vnd.wavey.pq-signature",
+        (SIDECAR_TYPE_WAVEFORM_SKWV, _) => "application/vnd.wavey.skwv",
         _ => "",
-    }
-}
-
-fn write_ascii_padded(target: &mut [u8], offset: usize, length: usize, value: &str) {
-    let end = offset.saturating_add(length).min(target.len());
-    target[offset..end].fill(0);
-    let clean: String = value
-        .chars()
-        .map(|ch| {
-            let code = ch as u32;
-            if (0x20..=0x7e).contains(&code) {
-                ch
-            } else {
-                ' '
-            }
-        })
-        .collect();
-    for (index, byte) in clean
-        .as_bytes()
-        .iter()
-        .copied()
-        .take(end - offset)
-        .enumerate()
-    {
-        target[offset + index] = byte;
     }
 }
 
@@ -909,8 +980,8 @@ fn ratio_to_permille(value: Option<f64>, min: f64, max: f64, fallback: f64) -> u
         .clamp(0.0, u16::MAX as f64) as u16
 }
 
-fn display_header_flags(input: &PackageDisplayHeaderInput) -> u16 {
-    let mut flags = 0;
+fn display_header_flags(input: &PackageDisplayHeaderInput) -> u8 {
+    let mut flags = 0u8;
     if input.cover_shown.unwrap_or(false) {
         flags |= DISPLAY_HEADER_FLAG_COVER_SHOWN;
     }
@@ -929,47 +1000,124 @@ fn display_header_flags(input: &PackageDisplayHeaderInput) -> u16 {
     flags
 }
 
-use bytes2rgb::normalized_hex_color;
+/// Canonical preset codes stored at byte `6` of the 32-byte `WVD1` display header.
+pub fn design_preset_code_from_input(input: &PackageDisplayHeaderInput) -> u8 {
+    for candidate in [
+        input.design_class_name.as_deref(),
+        input.design_label.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let clean: String = candidate
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect();
+        if clean.contains("poster") {
+            return 1;
+        }
+        if clean.contains("halftone") {
+            return 2;
+        }
+        if clean.contains("duotone") {
+            return 3;
+        }
+        if clean.contains("riso") {
+            return 4;
+        }
+        if clean.contains("mono") || clean.contains("gray") || clean.contains("grey") {
+            return 5;
+        }
+    }
+    0
+}
 
+pub fn design_preset_name(code: u8) -> &'static str {
+    match code {
+        1 => "posterized",
+        2 => "halftone",
+        3 => "duotone",
+        4 => "risograph",
+        5 => "monochrome",
+        _ => "none",
+    }
+}
+
+/// Decoded 32-byte binary `WVD1` display header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecodedDisplayHeader {
+    pub version: u8,
+    pub flags: u8,
+    pub cover_shown: bool,
+    pub cover_effects: bool,
+    pub cover_rgb_grain: bool,
+    pub inner_sleeve_shown: bool,
+    pub cover_embedded: bool,
+    pub design_preset_code: u8,
+    pub design_preset_name: &'static str,
+    pub posterize_levels: u8,
+    pub rgb_grain_blend_index: u8,
+    pub quantizer: Option<u8>,
+    pub saturation_permille: u16,
+    pub contrast_permille: u16,
+    pub rgb_grain_opacity_permille: u16,
+    pub crop_x_u16: u16,
+    pub crop_y_u16: u16,
+    pub crop_zoom_permille: u16,
+    pub inner_px: Option<u16>,
+    pub sleeve_sparkle_q8: u8,
+    pub sleeve_tone_rgb: [u8; 3],
+    pub header_crc32: u32,
+}
+
+/// Builds the canonical 32-byte binary `WVD1` display header:
+/// - `0..4`: `b"WVD1"`
+/// - `4`: `version = 1`
+/// - `5`: `flags: u8`
+/// - `6`: `design_preset_code: u8`
+/// - `7`: `posterize_levels: u8` (`2..=64`)
+/// - `8`: `rgb_grain_blend_index: u8`
+/// - `9`: `quantizer: u8` (`0..=63`, `255 = unset`)
+/// - `10..12`: `saturation_permille: u16be`
+/// - `12..14`: `contrast_permille: u16be`
+/// - `14..16`: `rgb_grain_opacity_permille: u16be`
+/// - `16..18`: `crop_x_u16: u16be`
+/// - `18..20`: `crop_y_u16: u16be`
+/// - `20..22`: `crop_zoom_permille: u16be`
+/// - `22..24`: `inner_px: u16be` (`0 = unset`, `1..=576`)
+/// - `24`: `sleeve_sparkle_q8: u8` (`0..=255`)
+/// - `25..28`: `sleeve_tone_rgb: [u8; 3]`
+/// - `28..32`: `header_crc32: u32be` (IEEE CRC-32 over `bytes[0..28]`)
 pub fn build_package_display_header_bytes(input: &PackageDisplayHeaderInput) -> Vec<u8> {
     let mut bytes = vec![0u8; DISPLAY_HEADER_LENGTH];
     let crop = input.crop.as_ref();
-    write_ascii_padded(
-        &mut bytes,
-        0,
-        4,
-        &String::from_utf8_lossy(DISPLAY_HEADER_MAGIC),
-    );
+    bytes[0..4].copy_from_slice(DISPLAY_HEADER_MAGIC);
     bytes[4] = DISPLAY_HEADER_VERSION;
-    bytes[5] = DISPLAY_HEADER_LENGTH as u8;
-    write_u16be(&mut bytes, 6, display_header_flags(input));
-    write_ascii_padded(
-        &mut bytes,
-        16,
-        40,
-        input.design_label.as_deref().unwrap_or(""),
-    );
-    write_ascii_padded(
-        &mut bytes,
-        56,
-        8,
-        input.design_class_name.as_deref().unwrap_or(""),
-    );
-    bytes[64] =
+    bytes[5] = display_header_flags(input);
+    bytes[6] = design_preset_code_from_input(input);
+    bytes[7] =
         clamp_range(input.posterize, 2.0, 64.0, DEFAULT_COVER_POSTERIZE_LEVELS).round() as u8;
+    bytes[8] = clamp_range(input.rgb_grain_blend_index, 0.0, u8::MAX as f64, 0.0).round() as u8;
+    bytes[9] = input
+        .quantizer
+        .map(|value| clamp_range(Some(value), 0.0, 63.0, 32.0).round() as u8)
+        .unwrap_or(255);
     write_u16be(
         &mut bytes,
-        65,
+        10,
         ratio_to_permille(input.saturation, 0.0, 2.0, DEFAULT_COVER_SATURATION),
     );
     write_u16be(
         &mut bytes,
-        67,
+        12,
         ratio_to_permille(input.contrast, 0.0, 2.0, DEFAULT_COVER_CONTRAST),
     );
     write_u16be(
         &mut bytes,
-        69,
+        14,
         ratio_to_permille(
             input.rgb_grain_opacity,
             COVER_RGB_GRAIN_OPACITY_MIN,
@@ -977,20 +1125,19 @@ pub fn build_package_display_header_bytes(input: &PackageDisplayHeaderInput) -> 
             DEFAULT_COVER_RGB_GRAIN_OPACITY,
         ),
     );
-    bytes[71] = clamp_range(input.rgb_grain_blend_index, 0.0, u8::MAX as f64, 0.0).round() as u8;
     write_u16be(
         &mut bytes,
-        72,
+        16,
         unit_to_u16(crop.and_then(|item| item.x), 0.5),
     );
     write_u16be(
         &mut bytes,
-        74,
+        18,
         unit_to_u16(crop.and_then(|item| item.y), 0.5),
     );
     write_u16be(
         &mut bytes,
-        76,
+        20,
         ratio_to_permille(
             crop.and_then(|item| item.zoom),
             COVER_CROP_ZOOM_MIN,
@@ -998,38 +1145,92 @@ pub fn build_package_display_header_bytes(input: &PackageDisplayHeaderInput) -> 
             1.0,
         ),
     );
-    bytes[78] = input
-        .quantizer
-        .map(|value| clamp_range(Some(value), 0.0, 63.0, 32.0).round() as u8)
-        .unwrap_or(255);
-    bytes[79] = 0;
     write_u16be(
         &mut bytes,
-        80,
+        22,
         input
             .inner
             .map(|value| clamp_range(Some(value), 1.0, 576.0, 576.0).round() as u16)
             .unwrap_or(0),
     );
-    write_ascii_padded(
-        &mut bytes,
-        82,
-        7,
-        &normalized_hex_color(input.sleeve_tone_color.as_deref()),
-    );
-    write_u16be(
-        &mut bytes,
-        89,
-        ratio_to_permille(input.sleeve_sparkle_opacity, 0.0, 1.0, 1.0),
-    );
+    bytes[24] = (clamp_range(input.sleeve_sparkle_opacity, 0.0, 1.0, 1.0) * 255.0).round() as u8;
+    let tone_rgb = input
+        .sleeve_tone_color
+        .as_deref()
+        .and_then(bytes2rgb::parse_hex_rgb)
+        .unwrap_or([0, 0, 0]);
+    bytes[25..28].copy_from_slice(&tone_rgb);
 
-    let payload_crc = record_core::crc32_ieee(&bytes[16..]);
-    write_u32be(&mut bytes, 8, payload_crc);
-    let mut header_for_crc = bytes.clone();
-    header_for_crc[12..16].fill(0);
-    let header_crc = record_core::crc32_ieee(&header_for_crc);
-    write_u32be(&mut bytes, 12, header_crc);
+    let header_crc = record_core::crc32_ieee(&bytes[0..28]);
+    write_u32be(&mut bytes, 28, header_crc);
     bytes
+}
+
+/// Validates and decodes a 32-byte `WVD1` display header.
+pub fn decode_package_display_header_bytes(bytes: &[u8]) -> Result<DecodedDisplayHeader> {
+    if bytes.len() != DISPLAY_HEADER_LENGTH {
+        bail!(
+            "display header is {} bytes, expected {DISPLAY_HEADER_LENGTH}",
+            bytes.len()
+        );
+    }
+    if &bytes[0..4] != DISPLAY_HEADER_MAGIC {
+        bail!("display header magic is not WVD1");
+    }
+    let version = bytes[4];
+    if version != DISPLAY_HEADER_VERSION {
+        bail!("unsupported WVD1 display header version {version}");
+    }
+    let flags = bytes[5];
+    if flags & !DISPLAY_HEADER_KNOWN_FLAGS != 0 {
+        bail!("WVD1 display header contains unknown flags {flags:#04x}");
+    }
+    let stored_crc = read_u32be(bytes, 28, "WVD1 CRC-32")?;
+    let actual_crc = record_core::crc32_ieee(&bytes[0..28]);
+    if stored_crc != actual_crc {
+        bail!("WVD1 display header CRC-32 mismatch");
+    }
+    let posterize_levels = bytes[7];
+    if !(2..=64).contains(&posterize_levels) {
+        bail!("WVD1 posterize level {posterize_levels} is out of range 2..=64");
+    }
+    let quantizer_raw = bytes[9];
+    let quantizer = match quantizer_raw {
+        0..=63 => Some(quantizer_raw),
+        255 => None,
+        other => bail!("WVD1 quantizer {other} is out of range (expected 0..=63 or 255)"),
+    };
+    let inner_raw = read_u16be(bytes, 22, "WVD1 inner")?;
+    let inner_px = match inner_raw {
+        0 => None,
+        1..=576 => Some(inner_raw),
+        other => bail!("WVD1 inner_px {other} exceeds 576"),
+    };
+    let design_preset_code = bytes[6];
+    Ok(DecodedDisplayHeader {
+        version,
+        flags,
+        cover_shown: flags & DISPLAY_HEADER_FLAG_COVER_SHOWN != 0,
+        cover_effects: flags & DISPLAY_HEADER_FLAG_COVER_EFFECTS != 0,
+        cover_rgb_grain: flags & DISPLAY_HEADER_FLAG_COVER_RGB_GRAIN != 0,
+        inner_sleeve_shown: flags & DISPLAY_HEADER_FLAG_INNER_SLEEVE_SHOWN != 0,
+        cover_embedded: flags & DISPLAY_HEADER_FLAG_COVER_EMBEDDED != 0,
+        design_preset_code,
+        design_preset_name: design_preset_name(design_preset_code),
+        posterize_levels,
+        rgb_grain_blend_index: bytes[8],
+        quantizer,
+        saturation_permille: read_u16be(bytes, 10, "WVD1 saturation")?,
+        contrast_permille: read_u16be(bytes, 12, "WVD1 contrast")?,
+        rgb_grain_opacity_permille: read_u16be(bytes, 14, "WVD1 grain opacity")?,
+        crop_x_u16: read_u16be(bytes, 16, "WVD1 crop x")?,
+        crop_y_u16: read_u16be(bytes, 18, "WVD1 crop y")?,
+        crop_zoom_permille: read_u16be(bytes, 20, "WVD1 crop zoom")?,
+        inner_px,
+        sleeve_sparkle_q8: bytes[24],
+        sleeve_tone_rgb: [bytes[25], bytes[26], bytes[27]],
+        header_crc32: stored_crc,
+    })
 }
 
 pub fn build_package_display_header_bytes_from_json(raw: &str) -> Result<Vec<u8>> {
@@ -1201,7 +1402,7 @@ pub fn build_package_metadata_items_json_from_input(
     }
 
     let mut metadata = serde_json::json!({
-        "kind": "bitneedle.packageMetadata",
+        "kind": "wavey.packageMetadata",
         "version": 1,
     });
     if let Some(cover) = cover {
@@ -1451,15 +1652,15 @@ pub fn package_fit_budget_json(options_json: &str) -> Result<String> {
 
 pub fn package_fit_budget(input: &PackageFitBudgetInput) -> PackageFitBudget {
     let capacity = package_u64(input.capacity.as_ref());
-    let base_bsc1_bytes = package_u64(input.base_bsc1_bytes.as_ref());
+    let base_wvs1_bytes = package_u64(input.base_wvs1_bytes.as_ref());
     let photo_count = package_u64(input.photo_count.as_ref());
-    let available_bytes = capacity.saturating_sub(base_bsc1_bytes);
+    let available_bytes = capacity.saturating_sub(base_wvs1_bytes);
     let cover_budget_bytes = if capacity > 0 {
         available_bytes / PACKAGE_COVER_MAX_BUDGET_DIVISOR
     } else {
         0
     };
-    let remaining_bytes = capacity.saturating_sub(base_bsc1_bytes);
+    let remaining_bytes = capacity.saturating_sub(base_wvs1_bytes);
     let per_photo_budget_bytes = if capacity > 0 && photo_count > 0 {
         remaining_bytes / photo_count
     } else {
@@ -1467,7 +1668,7 @@ pub fn package_fit_budget(input: &PackageFitBudgetInput) -> PackageFitBudget {
     };
     PackageFitBudget {
         capacity,
-        base_bsc1_bytes,
+        base_wvs1_bytes,
         available_bytes,
         remaining_bytes,
         cover_budget_bytes,
@@ -1527,13 +1728,13 @@ pub fn build_package_sidecar_render_options(
         }),
     );
 
-    if let Some(bsc1_base64) = input
-        .bsc1_base64
+    if let Some(wvs1_base64) = input
+        .wvs1_base64
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        sidecar.insert("bsc1Base64".to_string(), serde_json::json!(bsc1_base64));
+        sidecar.insert("wvs1Base64".to_string(), serde_json::json!(wvs1_base64));
     } else {
         sidecar.insert(
             "items".to_string(),
@@ -1617,7 +1818,7 @@ fn next_missing_refinement_quantizer(
 fn package_trial_budget_ratio(trial: &PackageQuantizerTrialInput) -> f64 {
     let budget = package_number(trial.budget_bytes.as_ref()).unwrap_or(0.0);
     let contribution = package_number(trial.contribution_bytes.as_ref())
-        .or_else(|| package_number(trial.bsc1_bytes.as_ref()))
+        .or_else(|| package_number(trial.wvs1_bytes.as_ref()))
         .unwrap_or(0.0);
     if budget > 0.0 {
         contribution / budget
@@ -1739,21 +1940,38 @@ fn sidecar_item_stored_bytes(
     input: &SidecarItemInput,
     item_type: u8,
     codec: u8,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, Option<u32>)> {
     if let Some(data_base64) = input.data_base64.as_deref() {
-        return decode_base64_text(data_base64, "sidecar item dataBase64");
+        let bytes = decode_base64_text(data_base64, "sidecar item dataBase64")?;
+        return Ok((bytes, input.raw_byte_length));
     }
-    if codec == SIDECAR_CODEC_RAW && item_type == SIDECAR_TYPE_UTF8_TEXT {
-        if let Some(text) = input.text.as_deref() {
-            return Ok(text.as_bytes().to_vec());
+    if matches!(codec, SIDECAR_CODEC_RAW | SIDECAR_CODEC_DEFLATE_RAW) {
+        if item_type == SIDECAR_TYPE_UTF8_TEXT {
+            if let Some(text) = input.text.as_deref() {
+                let raw = text.as_bytes();
+                let raw_len =
+                    u32::try_from(raw.len()).context("sidecar text item exceeds u32 length")?;
+                return if codec == SIDECAR_CODEC_DEFLATE_RAW {
+                    Ok((compress_deflate_raw(raw)?, Some(raw_len)))
+                } else {
+                    Ok((raw.to_vec(), Some(raw_len)))
+                };
+            }
+        }
+        if item_type == SIDECAR_TYPE_JSON {
+            if let Some(json) = input.json.as_ref() {
+                let raw = serde_json::to_vec(json).context("failed to serialize sidecar JSON item")?;
+                let raw_len =
+                    u32::try_from(raw.len()).context("sidecar JSON item exceeds u32 length")?;
+                return if codec == SIDECAR_CODEC_DEFLATE_RAW {
+                    Ok((compress_deflate_raw(&raw)?, Some(raw_len)))
+                } else {
+                    Ok((raw, Some(raw_len)))
+                };
+            }
         }
     }
-    if codec == SIDECAR_CODEC_RAW && item_type == SIDECAR_TYPE_JSON {
-        if let Some(json) = input.json.as_ref() {
-            return serde_json::to_vec(json).context("failed to serialize sidecar JSON item");
-        }
-    }
-    bail!("sidecar item requires dataBase64, except raw text/json items may use text/json")
+    bail!("sidecar item requires dataBase64, except raw/deflate-raw text/json items may use text/json")
 }
 
 pub fn build_sidecar_container_from_items(items: &[SidecarItemInput]) -> Result<Vec<u8>> {
@@ -1767,14 +1985,17 @@ pub fn build_sidecar_container_from_items(items: &[SidecarItemInput]) -> Result<
         if input.flags != 0 {
             bail!("sidecar item flags must be 0 in this version");
         }
-        let stored = sidecar_item_stored_bytes(input, item_type, codec)?;
+        let (stored, inferred_raw_len) = sidecar_item_stored_bytes(input, item_type, codec)?;
         if stored.len() > u32::MAX as usize {
             bail!("sidecar item stored data exceeds u32 length limit");
         }
         let raw_byte_length = if codec == SIDECAR_CODEC_RAW {
             u32::try_from(stored.len()).context("sidecar raw item exceeds u32 length limit")?
         } else {
-            input.raw_byte_length.unwrap_or(SIDECAR_RAW_LENGTH_ABSENT)
+            input
+                .raw_byte_length
+                .or(inferred_raw_len)
+                .unwrap_or(SIDECAR_RAW_LENGTH_ABSENT)
         };
         let name = input.name.as_deref().unwrap_or("");
         let mime = input
@@ -1960,24 +2181,7 @@ fn decode_sidecar_item_payload(
 ) -> Result<Vec<u8>> {
     let decoded = match codec {
         SIDECAR_CODEC_RAW | SIDECAR_CODEC_AVIF => stored.to_vec(),
-        SIDECAR_CODEC_BROTLI => {
-            const MAX_DECOMPRESSED_BYTES: u64 = 16 * 1024 * 1024;
-            let limit = if raw_byte_length != SIDECAR_RAW_LENGTH_ABSENT {
-                u64::from(raw_byte_length).min(MAX_DECOMPRESSED_BYTES)
-            } else {
-                MAX_DECOMPRESSED_BYTES
-            };
-            let reader = brotli::Decompressor::new(stored, 4096);
-            let mut limited = reader.take(limit.saturating_add(1));
-            let mut out = Vec::new();
-            limited
-                .read_to_end(&mut out)
-                .context("failed to decompress Brotli sidecar item")?;
-            if out.len() as u64 > limit {
-                bail!("decompressed Brotli sidecar item exceeds safety limit ({limit} bytes)");
-            }
-            out
-        }
+        SIDECAR_CODEC_DEFLATE_RAW => decompress_deflate_raw(stored, raw_byte_length)?,
         SIDECAR_CODEC_ZSTD => bail!("zstd sidecar item extraction is not implemented"),
         _ => stored.to_vec(),
     };
@@ -2230,8 +2434,11 @@ fn write_rgba_png(width: usize, height: usize, rgba: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn sidecar_label_inner_radius(geometry: &record_core::RecordProfileGeometry) -> i32 {
-    record_core::label_sidecar_inner_radius_from_profile_geometry(geometry)
+fn sidecar_label_inner_radius(
+    geometry: &record_core::RecordProfileGeometry,
+    has_dink: bool,
+) -> i32 {
+    record_core::label_sidecar_inner_radius_for_centre(geometry, has_dink)
 }
 
 fn sidecar_label_outer_radius(geometry: &record_core::RecordProfileGeometry) -> i32 {
@@ -2243,12 +2450,20 @@ fn sidecar_lead_in_outer_radius(geometry: &record_core::RecordProfileGeometry) -
         .max(geometry.payload_outer_radius + 1)
 }
 
+#[inline]
+fn pixel_center_dist_sq_q2(x: usize, y: usize, width: usize, height: usize) -> i64 {
+    let dx2 = 2 * (x as i64) + 1 - (width as i64);
+    let dy2 = 2 * (y as i64) + 1 - (height as i64);
+    dx2 * dx2 + dy2 * dy2
+}
+
 fn sidecar_descriptor_geometry(
     width: usize,
     height: usize,
     b_value: f64,
     spiral_family: &record_core::SpiralFamily,
     record_profile: &str,
+    has_dink: bool,
 ) -> Result<serde_json::Value> {
     let geometry = record_core::describe_record_profile(record_profile)?;
     Ok(serde_json::json!({
@@ -2262,8 +2477,9 @@ fn sidecar_descriptor_geometry(
         "bValue": b_value,
         "spiralFamily": spiral_family,
         "label": {
-            "innerRadius": sidecar_label_inner_radius(&geometry),
+            "innerRadius": sidecar_label_inner_radius(&geometry, has_dink),
             "outerRadius": sidecar_label_outer_radius(&geometry),
+            "dinkCutout": has_dink,
         },
         "intergroove": {
             "innerRadius": geometry.payload_inner_radius,
@@ -2371,6 +2587,7 @@ fn apply_text_avoid_spec(
 ) {
 }
 
+#[allow(clippy::too_many_arguments)]
 fn label_sidecar_pixels(
     width: usize,
     height: usize,
@@ -2379,7 +2596,9 @@ fn label_sidecar_pixels(
     spiral_family: &record_core::SpiralFamily,
     cut_inner_radius: Option<i32>,
     text_avoid: Option<&TextAvoidSpec>,
+    clockwise: bool,
     revision: u8,
+    has_dink: bool,
 ) -> Result<Vec<usize>> {
     let geometry = record_core::describe_record_profile(record_profile)?;
     let mut protected = build_sidecar_protected_metadata_pixels(
@@ -2389,22 +2608,20 @@ fn label_sidecar_pixels(
         b_value,
         spiral_family,
         cut_inner_radius,
-        false,
+        clockwise,
         revision,
     )?;
     apply_text_avoid_spec(&mut protected, width, height, text_avoid);
-    let center_x = width as f64 / 2.0;
-    let center_y = height as f64 / 2.0;
-    let inner = sidecar_label_inner_radius(&geometry) as f64;
-    let outer = sidecar_label_outer_radius(&geometry) as f64;
+    let inner = i64::from(sidecar_label_inner_radius(&geometry, has_dink).max(0));
+    let outer = i64::from(sidecar_label_outer_radius(&geometry).max(0));
+    let inner_sq_q2 = 4 * inner * inner;
+    let outer_sq_q2 = 4 * outer * outer;
     let mut pixels = Vec::new();
 
     for y in 0..height {
         for x in 0..width {
-            let dx = x as f64 + 0.5 - center_x;
-            let dy = y as f64 + 0.5 - center_y;
-            let distance = (dx * dx + dy * dy).sqrt();
-            if distance <= inner || distance >= outer {
+            let dist_sq_q2 = pixel_center_dist_sq_q2(x, y, width, height);
+            if dist_sq_q2 <= inner_sq_q2 || dist_sq_q2 >= outer_sq_q2 {
                 continue;
             }
             let pixel = y * width + x;
@@ -2417,6 +2634,7 @@ fn label_sidecar_pixels(
     Ok(pixels)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sidecar_pixel_in_carrier_regions(
     x: usize,
     y: usize,
@@ -2425,29 +2643,22 @@ fn sidecar_pixel_in_carrier_regions(
     geometry: &record_core::RecordProfileGeometry,
     off_groove: bool,
     regions: SidecarCarrierRegions,
+    has_dink: bool,
 ) -> bool {
-    let center_x = width as f64 / 2.0;
-    let center_y = height as f64 / 2.0;
-    let dx = x as f64 + 0.5 - center_x;
-    let dy = y as f64 + 0.5 - center_y;
-    let distance = (dx * dx + dy * dy).sqrt();
-    let label_outer_radius = sidecar_label_outer_radius(geometry) as f64;
-    let in_label = regions.label
-        && distance > sidecar_label_inner_radius(geometry) as f64
-        && distance < label_outer_radius;
-    // The intergroove is every pixel between the grooves: the outer rim, the
-    // payload band, the silent groove and the clearance above the label. A groove
-    // pixel is excluded by `off_groove`, which the spiral mask decides, and by
-    // the protected set, which holds the lead-in and the run-out. What is left
-    // is the space the turns do not occupy, wherever it falls on the disc.
-    //
-    // These bands were three regions under two flags, and the lead-in shared a
-    // flag with the clearance above the label. The two have no relation beyond
-    // both sitting outside the payload band.
+    let dist_sq_q2 = pixel_center_dist_sq_q2(x, y, width, height);
+    let label_inner = i64::from(sidecar_label_inner_radius(geometry, has_dink).max(0));
+    let label_outer = i64::from(sidecar_label_outer_radius(geometry).max(0));
+    let lead_in_outer = i64::from(sidecar_lead_in_outer_radius(geometry).max(0));
+    let label_inner_sq_q2 = 4 * label_inner * label_inner;
+    let label_outer_sq_q2 = 4 * label_outer * label_outer;
+    let lead_in_outer_sq_q2 = 4 * lead_in_outer * lead_in_outer;
+
+    let in_label =
+        regions.label && dist_sq_q2 > label_inner_sq_q2 && dist_sq_q2 < label_outer_sq_q2;
     let in_intergroove = regions.intergroove
         && off_groove
-        && distance > label_outer_radius
-        && distance < sidecar_lead_in_outer_radius(geometry) as f64;
+        && dist_sq_q2 > label_outer_sq_q2
+        && dist_sq_q2 < lead_in_outer_sq_q2;
     in_label || in_intergroove
 }
 
@@ -2610,6 +2821,7 @@ pub fn build_sidecar_plan(
                     text_avoid,
                     descriptor.spiral_clockwise,
                     descriptor.lead_out_geometry_revision,
+                    descriptor.resolved_centre_hole().has_dink_cutout(),
                 )?;
                 if !pairs.is_empty() {
                     runs.push(SidecarRun::Steg { carrier, pairs });
@@ -2748,6 +2960,7 @@ pub fn read_sidecar_bytes_from_plan(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_sidecar_carrier_region_pairs(
     width: usize,
     height: usize,
@@ -2760,6 +2973,7 @@ fn build_sidecar_carrier_region_pairs(
     text_avoid: Option<&TextAvoidSpec>,
     clockwise: bool,
     revision: u8,
+    has_dink: bool,
 ) -> Result<Vec<(usize, usize)>> {
     let geometry = record_core::describe_record_profile(record_profile)?;
     let mask = if regions.intergroove {
@@ -2818,6 +3032,7 @@ fn build_sidecar_carrier_region_pairs(
                 &geometry,
                 first_off_groove,
                 regions,
+                has_dink,
             );
             let second_ok = sidecar_pixel_in_carrier_regions(
                 x + 1,
@@ -2827,6 +3042,7 @@ fn build_sidecar_carrier_region_pairs(
                 &geometry,
                 second_off_groove,
                 regions,
+                has_dink,
             );
 
             if first_ok && second_ok {
@@ -2842,7 +3058,7 @@ fn build_sidecar_carrier_region_pairs(
     Ok(pairs)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 fn build_sidecar_carrier_pairs(
     width: usize,
     height: usize,
@@ -2869,6 +3085,7 @@ fn build_sidecar_carrier_pairs(
         text_avoid,
         false,
         record_descriptor::LEAD_OUT_GEOMETRY_REVISION,
+        false,
     )
 }
 
@@ -2942,6 +3159,74 @@ fn sidecar_pointer_from_descriptor(
         .transpose()
 }
 
+/// Appends an interleaved systematic `GF(256)` Reed-Solomon parity tail of
+/// `fec_parity_len` bytes to `wvs1` for PNG carrier painting.
+pub fn encode_sidecar_carrier_wire_bytes(wvs1: &[u8], fec_parity_len: usize) -> Result<Vec<u8>> {
+    if fec_parity_len == 0 {
+        return Ok(wvs1.to_vec());
+    }
+    if fec_parity_len > MAX_SIDECAR_FEC_PARITY_BYTES || fec_parity_len % 2 != 0 {
+        bail!(
+            "sidecar FEC parity length {fec_parity_len} must be an even integer <= {MAX_SIDECAR_FEC_PARITY_BYTES}"
+        );
+    }
+    let parity = record_core::fec::encode_interleaved_rs_parity(wvs1, fec_parity_len)?;
+    let mut wire = Vec::with_capacity(wvs1.len() + fec_parity_len);
+    wire.extend_from_slice(wvs1);
+    wire.extend_from_slice(&parity);
+    Ok(wire)
+}
+
+/// Validates and, if damaged and `fec_parity_len > 0`, self-heals `wire` using
+/// interleaved `GF(256)` Reed-Solomon decoding before checking `expected_sha256`.
+pub fn decode_and_heal_sidecar_carrier_wire_bytes(
+    wire: &[u8],
+    length: usize,
+    fec_parity_len: usize,
+    expected_sha256: Option<&[u8; 32]>,
+) -> Result<Vec<u8>> {
+    let expected_total = length
+        .checked_add(fec_parity_len)
+        .context("sidecar carrier wire length overflow")?;
+    if wire.len() < expected_total {
+        bail!(
+            "sidecar carrier stream truncated: got {} bytes, expected {expected_total}",
+            wire.len()
+        );
+    }
+    let matches_expected = |candidate: &[u8]| -> bool {
+        if let Some(expected) = expected_sha256 {
+            let actual: [u8; 32] = Sha256::digest(candidate).into();
+            if &actual != expected {
+                return false;
+            }
+        }
+        validate_sidecar_container(candidate).is_ok()
+    };
+
+    if matches_expected(&wire[..length]) {
+        return Ok(wire[..length].to_vec());
+    }
+    if fec_parity_len > 0 {
+        let mut repaired = wire[..expected_total].to_vec();
+        let healed_ok = {
+            let (data_part, parity_part) = repaired.split_at_mut(length);
+            record_core::fec::repair_interleaved_rs_in_place(data_part, parity_part).is_ok()
+        };
+        if healed_ok && matches_expected(&repaired[..length]) {
+            return Ok(repaired[..length].to_vec());
+        }
+    }
+    if let Some(expected) = expected_sha256 {
+        let actual: [u8; 32] = Sha256::digest(&wire[..length]).into();
+        if &actual != expected {
+            bail!("record sidecar SHA-256 does not match header pointer");
+        }
+    }
+    validate_sidecar_container(&wire[..length])?;
+    Ok(wire[..length].to_vec())
+}
+
 fn decode_record_png_sidecar_with_context(
     png_bytes: &[u8],
     record_profile: Option<&str>,
@@ -2971,8 +3256,8 @@ fn decode_record_png_sidecar_with_context(
         text_avoid.as_ref(),
     )?;
     let capacity_bytes = sidecar_plan_capacity(&plan, &scheme, &context.rgba)?;
-    let length = if let Some(pointer) = pointer.as_ref() {
-        pointer.length
+    let (length, fec_parity_len) = if let Some(pointer) = pointer.as_ref() {
+        (pointer.length, pointer.fec_parity_len)
     } else {
         let prefix = read_sidecar_bytes_from_plan(
             &context.rgba,
@@ -2985,35 +3270,49 @@ fn decode_record_png_sidecar_with_context(
         if prefix.len() < 12 || &prefix[..4] != SIDECAR_MAGIC {
             bail!("record does not contain a typed sidecar stream");
         }
-        u32::from_be_bytes(prefix[8..12].try_into().expect("slice length")) as usize
+        (
+            u32::from_be_bytes(prefix[8..12].try_into().expect("slice length")) as usize,
+            0usize,
+        )
     };
 
-    if length > capacity_bytes {
+    let carrier_wire_len = length
+        .checked_add(fec_parity_len)
+        .context("sidecar carrier length overflow")?;
+    if carrier_wire_len > capacity_bytes {
         bail!(
-            "sidecar stream length {} exceeds carrier capacity {}",
+            "sidecar stream length {} (+ {} parity) exceeds carrier capacity {}",
             length,
+            fec_parity_len,
             capacity_bytes
         );
     }
 
-    let bts1 = read_sidecar_bytes_from_plan(
+    let raw_wire = read_sidecar_bytes_from_plan(
         &context.rgba,
         context.width,
         context.height,
         &plan,
         &scheme,
-        length,
+        carrier_wire_len,
     )?;
-    let result = describe_sidecar_from_plan(&bts1, &scheme, &plan, &context.rgba)?;
+    let expected_sha = pointer.as_ref().map(|p| &p.sha256_bytes);
+    let wvs1 = decode_and_heal_sidecar_carrier_wire_bytes(
+        &raw_wire,
+        length,
+        fec_parity_len,
+        expected_sha,
+    )?;
+    let mut result = describe_sidecar_from_plan_with_fec(
+        &wvs1,
+        fec_parity_len,
+        &scheme,
+        &plan,
+        &context.rgba,
+    )?;
+    result.fec_parity_byte_length = fec_parity_len;
 
-    if let Some(pointer) = pointer.as_ref() {
-        let actual: [u8; 32] = Sha256::digest(&bts1).into();
-        if actual != pointer.sha256_bytes {
-            bail!("record sidecar SHA-256 does not match header pointer");
-        }
-    }
-
-    Ok((bts1, result))
+    Ok((wvs1, result))
 }
 
 fn decode_base64url_field(value: &str, field: &str) -> Result<Vec<u8>> {
@@ -3025,10 +3324,8 @@ fn decode_base64url_field(value: &str, field: &str) -> Result<Vec<u8>> {
 fn descriptor_input_with_rewrite_options(
     descriptor: &record_descriptor::RecordDescriptor,
     options: &RecordRewriteOptions,
-    sidecar: &PreparedSidecar,
+    pointer: &SidecarHeaderPointer,
 ) -> Result<record_cut::descriptor::RecordDescriptorInput> {
-    let pointer = sidecar_header_pointer_from_prepared(sidecar);
-
     let signed_release_reference = match (
         options.header_release_commitment_sha256.as_deref(),
         options.header_signature_key_id.as_deref(),
@@ -3054,12 +3351,11 @@ fn descriptor_input_with_rewrite_options(
                 );
             }
 
-            Some(record_descriptor::SignedReleaseReference {
-                version: record_descriptor::SIGNED_RELEASE_REFERENCE_VERSION,
-                release_commitment_sha256: commitment,
+            Some(record_descriptor::SignedReleaseReference::ed25519(
+                commitment,
                 key_id,
                 signature,
-            })
+            ))
         }
         (None, None, None) => descriptor.signed_release_reference.clone(),
         _ => bail!(
@@ -3067,54 +3363,15 @@ fn descriptor_input_with_rewrite_options(
         ),
     };
 
-    Ok(record_cut::descriptor::RecordDescriptorInput {
-        // Carried through. A descriptor rewrite keeps the hand that the
-        // groove in the PNG was cut with.
-        spiral_clockwise: descriptor.spiral_clockwise,
-        cut_inner_radius: descriptor.cut_inner_radius,
-        lead_out_geometry_revision: Some(descriptor.lead_out_geometry_revision),
-        // Carried through for the same reason. The trailer in the PNG is cut
-        // already, and a rewritten descriptor keeps naming the
-        // colour it was cut in.
-        run_out_tone: descriptor.run_out_tone,
-        silent_groove_b_value: f64::from_bits(descriptor.silent_groove_b_value_bits),
-        record_profile: descriptor.record_profile.clone(),
-        stream_byte_length: descriptor.stream_byte_length,
-        payload_encoding: Some(descriptor.payload_encoding.clone()),
-        title: descriptor.title.clone(),
-        artist: descriptor.artist.clone(),
-        release_id: descriptor
-            .release_id
-            .map(record_descriptor::release_id_to_text),
-        catalog_number: descriptor.catalog_number.clone(),
-        label: descriptor.label.clone(),
-        artwork_credit: descriptor.artwork_credit.clone(),
-        canonical_url: options
-            .header_canonical_url
-            .clone()
-            .or_else(|| descriptor.canonical_url.clone()),
-        created_at: options.header_created_at.or(descriptor.created_at),
-        copyright_year: descriptor.copyright_year,
-        copyright_holder: descriptor.copyright_holder.clone(),
-        signed_release_reference,
-        bsc_pointer: Some(encode_sidecar_header_pointer(&pointer)?),
-        tone_spans: descriptor.tone_spans.clone(),
-        tone_field: descriptor.tone_field.clone(),
-        cache_encryption: descriptor.cache_encryption.clone(),
-        chain_anchor: descriptor.chain_anchor.clone(),
-        additional_signatures: descriptor.additional_signatures.clone(),
-        isrcs: descriptor.isrcs.clone(),
-        upc: descriptor.upc.clone(),
-        deferred_attestation: descriptor.deferred_attestation.clone(),
-        spiral_family: descriptor.spiral_family,
-        silent_groove: descriptor.silent_groove.clone(),
-        playback_rpm_centi: descriptor.playback_rpm_centi,
-        side_topology: descriptor.side_topology.clone(),
-        centre_hole: descriptor.centre_hole,
-        matrix_number: descriptor.matrix_number.clone(),
-        composition_copyright: descriptor.composition_copyright.clone(),
-        track_credits: descriptor.track_credits.clone(),
-    })
+    let mut input = descriptor_input_from(descriptor);
+    input.canonical_url = options
+        .header_canonical_url
+        .clone()
+        .or_else(|| descriptor.canonical_url.clone());
+    input.created_at = options.header_created_at.or(descriptor.created_at);
+    input.signed_release_reference = signed_release_reference;
+    input.bsc_pointer = Some(encode_sidecar_header_pointer(pointer)?);
+    Ok(input)
 }
 
 fn descriptor_input_from(
@@ -3134,17 +3391,17 @@ fn descriptor_input_with_cache_encryption_option(
     descriptor: &record_descriptor::RecordDescriptor,
     cache_encryption: Option<record_descriptor::CacheEncryptionDescriptor>,
 ) -> record_cut::descriptor::RecordDescriptorInput {
+    let silent_b = if descriptor.silent_pitch_q16 > 0 {
+        record_core::q16_spiral::pitch_per_turn_q16_to_b_value(descriptor.silent_pitch_q16)
+    } else {
+        f64::from_bits(descriptor.silent_groove_b_value_bits)
+    };
     record_cut::descriptor::RecordDescriptorInput {
-        // Carried through. A descriptor rewrite keeps the hand that the
-        // groove in the PNG was cut with.
         spiral_clockwise: descriptor.spiral_clockwise,
         cut_inner_radius: descriptor.cut_inner_radius,
         lead_out_geometry_revision: Some(descriptor.lead_out_geometry_revision),
-        // Carried through for the same reason. The trailer in the PNG is cut
-        // already, and a rewritten descriptor keeps naming the colour that it
-        // was cut in.
         run_out_tone: descriptor.run_out_tone,
-        silent_groove_b_value: f64::from_bits(descriptor.silent_groove_b_value_bits),
+        silent_groove_b_value: silent_b,
         record_profile: descriptor.record_profile.clone(),
         stream_byte_length: descriptor.stream_byte_length,
         payload_encoding: Some(descriptor.payload_encoding.clone()),
@@ -3157,29 +3414,39 @@ fn descriptor_input_with_cache_encryption_option(
         label: descriptor.label.clone(),
         artwork_credit: descriptor.artwork_credit.clone(),
         canonical_url: descriptor.canonical_url.clone(),
+        license: descriptor.license.clone(),
         created_at: descriptor.created_at,
         copyright_year: descriptor.copyright_year,
         copyright_holder: descriptor.copyright_holder.clone(),
         signed_release_reference: descriptor.signed_release_reference.clone(),
         bsc_pointer: descriptor.bsc_pointer.clone(),
-        tone_spans: descriptor.tone_spans.clone(),
         tone_field: descriptor.tone_field.clone(),
+        seek_points: descriptor.seek_points.clone(),
+        waveform_overview: descriptor.waveform_overview.clone(),
+        encryption_params: descriptor.encryption_params.clone(),
         cache_encryption,
-        // Carried across as they were: a repaint must not drop what the
-        // record already says.
         chain_anchor: descriptor.chain_anchor.clone(),
         isrcs: descriptor.isrcs.clone(),
         upc: descriptor.upc.clone(),
         deferred_attestation: descriptor.deferred_attestation.clone(),
         additional_signatures: descriptor.additional_signatures.clone(),
-        spiral_family: descriptor.spiral_family,
+        spiral_family: descriptor.spiral_family.clone(),
         silent_groove: descriptor.silent_groove.clone(),
+        playback_speed: descriptor.playback_speed,
         playback_rpm_centi: descriptor.playback_rpm_centi,
         side_topology: descriptor.side_topology.clone(),
         centre_hole: descriptor.centre_hole,
         matrix_number: descriptor.matrix_number.clone(),
         composition_copyright: descriptor.composition_copyright.clone(),
         track_credits: descriptor.track_credits.clone(),
+        press_isrcs: descriptor.press_isrcs.clone(),
+        press_upc: descriptor.press_upc.clone(),
+        release_date: descriptor.release_date.clone(),
+        iswcs: descriptor.iswcs.clone(),
+        content_advisory: descriptor.content_advisory,
+        genre: descriptor.genre.clone(),
+        language: descriptor.language.clone(),
+        fec_parity_len: Some(descriptor.fec_parity_len),
     }
 }
 
@@ -3288,7 +3555,7 @@ pub fn estimate_record_png_sidecar_capacity_json(
     let text_avoid = text_avoid.as_ref();
     serde_json::to_string(&serde_json::json!({
         "scheme": scheme,
-        "container": "BTS1",
+        "container": "WVS1",
         "recordProfile": context.record_profile,
         "bValue": context.descriptor.b_value(),
         "geometry": sidecar_descriptor_geometry(
@@ -3297,6 +3564,7 @@ pub fn estimate_record_png_sidecar_capacity_json(
             context.descriptor.b_value(),
             &context.descriptor.spiral_family,
             &context.record_profile,
+            context.descriptor.resolved_centre_hole().has_dink_cutout(),
         )?,
         "carrierOrdering": {
             "pairOrder": "safe-luma-desc-horizontal-adjacent",
@@ -3308,12 +3576,12 @@ pub fn estimate_record_png_sidecar_capacity_json(
             "one": "first-luma-greater-than-second",
             "zero": "first-luma-less-than-or-equal-to-second",
             "extraBit": "abs(first-luma-second-luma)>=threshold on sufficiently safe pairs",
-            "extraZero": format!("pair-diff < {SIDECAR_PAIR_MAGNITUDE_THRESHOLD}"),
-            "extraOne": format!("pair-diff >= {SIDECAR_PAIR_MAGNITUDE_THRESHOLD}"),
+            "extraZero": format!("pair-diff-q8 < {SIDECAR_PAIR_MAGNITUDE_THRESHOLD_Q8}"),
+            "extraOne": format!("pair-diff-q8 >= {SIDECAR_PAIR_MAGNITUDE_THRESHOLD_Q8}"),
         },
         "luma": {
-            "model": "rec709",
-            "coefficients": [0.2126, 0.7152, 0.0722],
+            "model": "rec709-q8",
+            "coefficientsQ8": [54, 183, 19],
         },
         "writer": {
             "pairDelta": SIDECAR_PAIR_SIGN_DELTA,
@@ -3445,7 +3713,7 @@ pub fn inspect_record_png_sidecar(
                 return Ok(None);
             }
             return Err(error)
-                .context("the record's BRD1 declares a sidecar that would not decode");
+                .context("the record's WVR1 declares a sidecar that would not decode");
         }
     };
 
@@ -3507,23 +3775,29 @@ pub fn rewrite_record_png(
                 &context.descriptor.spiral_family,
                 sidecar_cut_inner_radius(&context.descriptor),
                 text_avoid.as_ref(),
+                context.descriptor.spiral_clockwise,
                 context.descriptor.lead_out_geometry_revision,
+                context.descriptor.resolved_centre_hole().has_dink_cutout(),
             )?;
             tune_sidecar_pixels(&mut context.rgba, &pixels, tuning);
         }
     }
 
-    // The descriptor is painted after the sidecar, and the sidecar's groove
-    // runs begin past it, so its length is settled first. Its own BSC1 pointer
-    // is part of that length.
-    let descriptor_input =
-        descriptor_input_with_rewrite_options(&context.descriptor, &render_options, &sidecar)?;
+    // The 48-byte WVS1 pointer has fixed length regardless of `fec_parity_len`,
+    // so we settle `descriptor_byte_length` and `plan` first, then size the
+    // trailing RS parity tail to fit the available carrier slack.
+    let provisional_pointer = sidecar_header_pointer_from_prepared(&sidecar);
+    let provisional_descriptor_input = descriptor_input_with_rewrite_options(
+        &context.descriptor,
+        &render_options,
+        &provisional_pointer,
+    )?;
     let descriptor_byte_length = encoded_descriptor_bytes(
         context.width,
         context.height,
         &context.record_profile,
         context.descriptor.b_value(),
-        &descriptor_input,
+        &provisional_descriptor_input,
     )?
     .len();
 
@@ -3544,12 +3818,36 @@ pub fn rewrite_record_png(
             capacity_bytes
         );
     }
-    // What the stream took of each run, for the summary the caller reports.
+    let fec_parity_len = match sidecar.fec_parity_len {
+        Some(explicit) => {
+            if sidecar.bytes.len().saturating_add(explicit) > capacity_bytes {
+                bail!(
+                    "sidecar stream ({} bytes) + RS parity ({} bytes) exceeds carrier capacity {} bytes",
+                    sidecar.bytes.len(),
+                    explicit,
+                    capacity_bytes
+                );
+            }
+            explicit
+        }
+        None => {
+            let slack = capacity_bytes - sidecar.bytes.len();
+            let auto_even = (slack.min(DEFAULT_SIDECAR_FEC_PARITY_BYTES) / 2) * 2;
+            auto_even
+        }
+    };
+    let mut pointer = provisional_pointer;
+    pointer.fec_parity_len = fec_parity_len;
+    let descriptor_input =
+        descriptor_input_with_rewrite_options(&context.descriptor, &render_options, &pointer)?;
+    let carrier_wire_bytes = encode_sidecar_carrier_wire_bytes(&sidecar.bytes, fec_parity_len)?;
+
+    // What the stream (+ parity) took of each run, for the summary reported.
     let spans = sidecar_plan_capacities(&plan, &sidecar.scheme, &context.rgba)?;
     let mut carrier_pixels = 0usize;
     let mut carrier_pairs = 0usize;
     let mut used_pairs = 0usize;
-    let mut remaining = sidecar.bytes.len();
+    let mut remaining = carrier_wire_bytes.len();
     for (run, (_, capacity)) in plan.iter().zip(spans) {
         let take = capacity.min(remaining);
         remaining -= take;
@@ -3571,10 +3869,10 @@ pub fn rewrite_record_png(
         context.height,
         &plan,
         &sidecar.scheme,
-        &sidecar.bytes,
+        &carrier_wire_bytes,
     )?;
     let summary = SidecarRenderSummary {
-        container: "BSC1".to_string(),
+        container: "WVS1".to_string(),
         scheme: sidecar.scheme.clone(),
         carriers: sidecar
             .carriers
@@ -3582,7 +3880,8 @@ pub fn rewrite_record_png(
             .map(|carrier| sidecar_carrier_name(*carrier).to_string())
             .collect(),
         seed: sidecar.seed,
-        bsc1_bytes: sidecar.bytes.len(),
+        wvs1_bytes: sidecar.bytes.len(),
+        fec_parity_bytes: fec_parity_len,
         sha256: sidecar.sha256.clone(),
         capacity_bytes,
         carrier_pixels,
@@ -3635,9 +3934,9 @@ pub fn record_release_commitment(
     for entry in &entries {
         let descriptor_for_entry =
             &stream.metadata.payload_descriptors[entry.payload_descriptor_index as usize];
-        if !descriptor_for_entry
+        if descriptor_for_entry
             .container
-            .eq_ignore_ascii_case(record_core::PAYLOAD_CONTAINER_ECDC)
+            .eq_ignore_ascii_case(record_core::PAYLOAD_CONTAINER_GAP)
         {
             continue;
         }
@@ -3665,17 +3964,6 @@ pub fn record_release_commitment(
     ))
 }
 
-/// Signs a record that already exists, without re-cutting it.
-///
-/// A pressing made before anyone was ready to sign it is still signable: the
-/// commitment covers the audio and the descriptor's own fields, none of
-/// which this touches. Only the redundant descriptor spirals are repainted —
-/// artwork, audio carriers and sidecar carriers are left exactly as they
-/// were pressed.
-///
-/// The signature is made elsewhere, by whoever holds the key: pass the
-/// digest from [`record_release_commitment`] to them and the bytes they
-/// return to this.
 pub fn patch_record_png_signature(
     png_bytes: &[u8],
     key_id: &[u8],
@@ -3683,12 +3971,11 @@ pub fn patch_record_png_signature(
     record_profile: Option<&str>,
 ) -> Result<Vec<u8>> {
     let commitment = record_release_commitment(png_bytes, record_profile)?;
-    let reference = record_descriptor::SignedReleaseReference {
-        version: record_descriptor::SIGNED_RELEASE_REFERENCE_VERSION,
-        release_commitment_sha256: commitment,
-        key_id: key_id.to_vec(),
-        signature: signature.to_vec(),
-    };
+    let reference = record_descriptor::SignedReleaseReference::ed25519(
+        commitment,
+        key_id.to_vec(),
+        signature.to_vec(),
+    );
     reference.validate()?;
 
     let mut context = decode_record_png_context(png_bytes, record_profile)?;
@@ -3814,12 +4101,19 @@ pub fn sidecar_pointer_carriers(flags: u8) -> Result<Vec<SidecarCarrier>> {
 
 pub fn encode_sidecar_header_pointer(pointer: &SidecarHeaderPointer) -> Result<Vec<u8>> {
     let length = u32::try_from(pointer.length).context("sidecar length exceeds u32")?;
+    if pointer.fec_parity_len > MAX_SIDECAR_FEC_PARITY_BYTES || pointer.fec_parity_len % 2 != 0 {
+        bail!(
+            "sidecar pointer FEC parity length {} must be an even integer <= {MAX_SIDECAR_FEC_PARITY_BYTES}",
+            pointer.fec_parity_len
+        );
+    }
+    let fec_units = (pointer.fec_parity_len / 2) as u8;
     let mut out = Vec::with_capacity(SIDECAR_POINTER_LENGTH);
     out.extend_from_slice(SIDECAR_MAGIC);
     out.push(SIDECAR_POINTER_VERSION);
     out.push(sidecar_pointer_scheme_id(&pointer.scheme)?);
     out.push(sidecar_pointer_carrier_flags(&pointer.carriers));
-    out.push(0);
+    out.push(fec_units);
     out.extend_from_slice(&pointer.seed.to_be_bytes());
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(&pointer.sha256_bytes);
@@ -3840,9 +4134,7 @@ pub fn decode_sidecar_header_pointer(payload: &[u8]) -> Result<SidecarHeaderPoin
     }
     let scheme = sidecar_pointer_scheme_name(payload[5])?;
     let carriers = sidecar_pointer_carriers(payload[6])?;
-    if payload[7] != 0 {
-        bail!("sidecar pointer reserved byte must be 0");
-    }
+    let fec_parity_len = usize::from(payload[7]) * 2;
     let seed = u32::from_be_bytes(payload[8..12].try_into().expect("slice length"));
     if seed == 0 {
         bail!("sidecar seed must be nonzero");
@@ -3859,6 +4151,7 @@ pub fn decode_sidecar_header_pointer(payload: &[u8]) -> Result<SidecarHeaderPoin
         carriers,
         seed,
         length,
+        fec_parity_len,
         sha256,
         sha256_bytes,
     })
@@ -3867,11 +4160,12 @@ pub fn decode_sidecar_header_pointer(payload: &[u8]) -> Result<SidecarHeaderPoin
 pub fn sidecar_header_pointer_json(pointer: &SidecarHeaderPointer) -> serde_json::Value {
     serde_json::json!({
         "v": SIDECAR_POINTER_VERSION,
-        "c": "BSC1",
+        "c": "WVS1",
         "s": pointer.scheme.as_str(),
         "r": pointer.carriers.iter().map(|carrier| sidecar_carrier_name(*carrier)).collect::<Vec<_>>(),
         "n": pointer.seed,
         "l": pointer.length,
+        "f": pointer.fec_parity_len,
         "h": pointer.sha256.as_str(),
     })
 }
@@ -3882,6 +4176,7 @@ pub fn sidecar_header_pointer_from_prepared(sidecar: &PreparedSidecar) -> Sideca
         carriers: sidecar.carriers.clone(),
         seed: sidecar.seed,
         length: sidecar.bytes.len(),
+        fec_parity_len: sidecar.fec_parity_len.unwrap_or(0),
         sha256: sidecar.sha256.clone(),
         sha256_bytes: sidecar.sha256_bytes,
     }
@@ -3908,7 +4203,7 @@ pub fn prepare_sidecar_render(
         return Ok(None);
     };
     let has_raw = options
-        .bsc1_base64
+        .wvs1_base64
         .as_deref()
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false);
@@ -3918,11 +4213,18 @@ pub fn prepare_sidecar_render(
         .map(|items| !items.is_empty())
         .unwrap_or(false);
     if has_raw == has_items {
-        bail!("sidecar requires exactly one of bsc1Base64 or non-empty items");
+        bail!("sidecar requires exactly one of wvs1Base64 or non-empty items");
+    }
+    if let Some(parity) = options.fec_parity_bytes {
+        if parity > MAX_SIDECAR_FEC_PARITY_BYTES || parity % 2 != 0 {
+            bail!(
+                "sidecar fecParityBytes {parity} must be an even integer <= {MAX_SIDECAR_FEC_PARITY_BYTES}"
+            );
+        }
     }
     let bytes = if has_raw {
-        let raw = options.bsc1_base64.as_deref().expect("checked has_raw");
-        let bytes = decode_base64_text(raw, "sidecar bsc1Base64")?;
+        let raw = options.wvs1_base64.as_deref().expect("checked has_raw");
+        let bytes = decode_base64_text(raw, "sidecar wvs1Base64")?;
         validate_sidecar_container(&bytes)?;
         bytes
     } else {
@@ -3942,6 +4244,7 @@ pub fn prepare_sidecar_render(
     let sha256 = general_purpose::URL_SAFE_NO_PAD.encode(sha256_bytes);
     Ok(Some(PreparedSidecar {
         bytes,
+        fec_parity_len: options.fec_parity_bytes,
         scheme,
         label_tuning,
         carriers,
@@ -3967,7 +4270,10 @@ pub fn shuffle_pairs_mulberry32(pairs: &mut [(usize, usize)], seed: u32) {
     }
 }
 
-pub use bytes2rgb::luma_rec709 as sidecar_luma_rec709;
+#[inline]
+pub fn sidecar_luma_rec709(data: &[u8], pixel_index: usize) -> f64 {
+    bytes2rgb::pixel_luma_rec709_q8(data, pixel_index) as f64 / 256.0
+}
 
 pub fn metadata_dither(pixel_index: usize, sequence_index: usize, salt: usize) -> u8 {
     let mut value = pixel_index as u64;
@@ -4062,6 +4368,8 @@ pub fn tune_sidecar_pixels(
     pixel_indices: &[usize],
     tuning: &PreparedSidecarLabelTuning,
 ) {
+    let target_base_q8 = (tuning.target_luma * 256.0).round() as i32;
+    let strength_q16 = (tuning.strength * 65_536.0).round() as i64;
     for &pixel in pixel_indices {
         let offset = pixel * 4;
         if offset + 3 >= data.len() || data[offset + 3] == 0 {
@@ -4069,13 +4377,19 @@ pub fn tune_sidecar_pixels(
         }
         let grain = if tuning.grain > 0 {
             let span = (tuning.grain as u8).saturating_mul(2).saturating_add(1);
-            (metadata_dither(pixel, pixel, 223) % span) as i16 - tuning.grain
+            (metadata_dither(pixel, pixel, 223) % span) as i32 - i32::from(tuning.grain)
         } else {
             0
         };
-        let target = (tuning.target_luma + grain as f64).clamp(0.0, 255.0);
-        let luma = sidecar_luma_rec709(data, pixel);
-        let delta = ((target - luma) * tuning.strength).round() as i16;
+        let target_q8 = (target_base_q8 + grain * 256).clamp(0, 255 * 256);
+        let luma_q8 = bytes2rgb::pixel_luma_rec709_q8(data, pixel) as i32;
+        let diff_q8 = i64::from(target_q8 - luma_q8);
+        let scaled_q24 = diff_q8 * strength_q16;
+        let delta = if scaled_q24 >= 0 {
+            ((scaled_q24 + (1 << 23)) >> 24) as i16
+        } else {
+            (-(((-scaled_q24) + (1 << 23)) >> 24)) as i16
+        };
         for channel in 0..3 {
             data[offset + channel] = clamp_sidecar_byte(data[offset + channel] as i16 + delta);
         }
@@ -4156,20 +4470,24 @@ pub fn decode_pairsign_sidecar_bytes_from_pairs(
         if bit_index >= target_bits {
             break;
         }
-        let first_luma = sidecar_luma_rec709(rgba, first);
-        let second_luma = sidecar_luma_rec709(rgba, second);
-        let sign_bit = if first_luma > second_luma { 1u8 } else { 0u8 };
+        let first_luma_q8 = bytes2rgb::pixel_luma_rec709_q8(rgba, first);
+        let second_luma_q8 = bytes2rgb::pixel_luma_rec709_q8(rgba, second);
+        let sign_bit = if first_luma_q8 > second_luma_q8 {
+            1u8
+        } else {
+            0u8
+        };
         push_sidecar_decoded_bit(&mut out, bit_index, sign_bit);
         bit_index += 1;
         if bit_index < target_bits
             && sidecar_pair_bit_width_for_scheme(scheme, rgba, first, second)? == 2
         {
-            let magnitude_bit =
-                if (first_luma - second_luma).abs() >= SIDECAR_PAIR_MAGNITUDE_THRESHOLD {
-                    1u8
-                } else {
-                    0u8
-                };
+            let diff_q8 = first_luma_q8.abs_diff(second_luma_q8);
+            let magnitude_bit = if diff_q8 >= SIDECAR_PAIR_MAGNITUDE_THRESHOLD_Q8 {
+                1u8
+            } else {
+                0u8
+            };
             push_sidecar_decoded_bit(&mut out, bit_index, magnitude_bit);
             bit_index += 1;
         }
@@ -4252,11 +4570,12 @@ pub fn paint_sidecar_bytes_into_pairs(
         .map(|carrier| sidecar_carrier_name(*carrier).to_string())
         .collect::<Vec<_>>();
     Ok(SidecarRenderSummary {
-        container: "BSC1".to_string(),
+        container: "WVS1".to_string(),
         scheme: sidecar.scheme.clone(),
         carriers,
         seed: sidecar.seed,
-        bsc1_bytes: sidecar.bytes.len(),
+        wvs1_bytes: sidecar.bytes.len(),
+        fec_parity_bytes: 0,
         sha256: sidecar.sha256.clone(),
         carrier_pixels: carrier_pair_count * 2,
         carrier_pairs: carrier_pair_count,
@@ -4267,23 +4586,30 @@ pub fn paint_sidecar_bytes_into_pairs(
 }
 
 /// The decode result of a sidecar already read off a carrier plan.
-///
-/// The pixel and pair counts cover the plan's runs: a groove run holds
-/// pixels and no pairs, and a pair run holds two pixels for each pair.
 pub fn describe_sidecar_from_plan(
-    bsc1: &[u8],
+    wvs1: &[u8],
     scheme: &str,
     plan: &[SidecarRun],
     rgba: &[u8],
 ) -> Result<SidecarDecodeResult> {
-    let validation = validate_sidecar_container(bsc1)?;
-    let sha256 = sha256_base64url(bsc1);
+    describe_sidecar_from_plan_with_fec(wvs1, 0, scheme, plan, rgba)
+}
+
+fn describe_sidecar_from_plan_with_fec(
+    wvs1: &[u8],
+    fec_parity_len: usize,
+    scheme: &str,
+    plan: &[SidecarRun],
+    rgba: &[u8],
+) -> Result<SidecarDecodeResult> {
+    let validation = validate_sidecar_container(wvs1)?;
+    let sha256 = sha256_base64url(wvs1);
     let capacities = sidecar_plan_capacities(plan, scheme, rgba)?;
     let capacity_bytes: usize = capacities.iter().map(|(_, capacity)| capacity).sum();
     let mut carrier_pairs = 0usize;
     let mut carrier_pixels = 0usize;
     let mut carriers = Vec::with_capacity(plan.len());
-    let mut remaining = bsc1.len();
+    let mut remaining = wvs1.len().saturating_add(fec_parity_len);
     for (run, (carrier, capacity)) in plan.iter().zip(capacities) {
         let used = capacity.min(remaining);
         remaining -= used;
@@ -4310,12 +4636,14 @@ pub fn describe_sidecar_from_plan(
         carriers,
         ok: true,
         descriptor: serde_json::json!({
-            "container": "BSC1",
+            "container": "WVS1",
             "scheme": normalize_sidecar_scheme(Some(scheme))?,
-            "length": bsc1.len(),
+            "length": wvs1.len(),
+            "fecParityLength": fec_parity_len,
         }),
         validation,
-        bsc1_byte_length: bsc1.len(),
+        wvs1_byte_length: wvs1.len(),
+        fec_parity_byte_length: fec_parity_len,
         sha256,
         carrier_pixels,
         carrier_pairs,
@@ -4329,12 +4657,12 @@ pub fn decode_sidecar_from_pairs(
     scheme: &str,
     byte_length: usize,
 ) -> Result<(Vec<u8>, SidecarDecodeResult)> {
-    let bsc1 = decode_pairsign_sidecar_bytes_from_pairs(rgba, pairs, scheme, byte_length)?;
-    let validation = validate_sidecar_container(&bsc1)?;
-    let sha256 = sha256_base64url(&bsc1);
+    let wvs1 = decode_pairsign_sidecar_bytes_from_pairs(rgba, pairs, scheme, byte_length)?;
+    let validation = validate_sidecar_container(&wvs1)?;
+    let sha256 = sha256_base64url(&wvs1);
     let capacity = sidecar_capacity_bytes_for_scheme(scheme, pairs.len())?;
     let descriptor = serde_json::json!({
-        "container": "BSC1",
+        "container": "WVS1",
         "scheme": normalize_sidecar_scheme(Some(scheme))?,
         "length": byte_length,
     });
@@ -4342,14 +4670,15 @@ pub fn decode_sidecar_from_pairs(
         ok: true,
         descriptor,
         validation,
-        bsc1_byte_length: bsc1.len(),
+        wvs1_byte_length: wvs1.len(),
+        fec_parity_byte_length: 0,
         sha256,
         carrier_pixels: pairs.len() * 2,
         carrier_pairs: pairs.len(),
         capacity_bytes: capacity,
         carriers: Vec::new(),
     };
-    Ok((bsc1, result))
+    Ok((wvs1, result))
 }
 
 #[cfg(test)]
@@ -4378,22 +4707,21 @@ mod attestation_tests {
 
     #[test]
     fn a_repaint_keeps_what_the_record_already_says() {
-        // Signing an existing record repaints its descriptor. Everything it
-        // already said has to come through that repaint — a record gaining a
-        // signature must not lose its barcode on the way.
-        let reference = record_descriptor::SignedReleaseReference {
-            version: record_descriptor::SIGNED_RELEASE_REFERENCE_VERSION,
-            release_commitment_sha256: [2; 32],
-            key_id: b"yl.vin".to_vec(),
-            signature: vec![3; record_descriptor::SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH],
-        };
+        let reference = record_descriptor::SignedReleaseReference::ed25519(
+            [2; 32],
+            b"yl.vin".to_vec(),
+            vec![3; record_descriptor::SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH],
+        );
         let descriptor = record_descriptor::RecordDescriptor {
             run_out_tone: None,
             version: record_descriptor::RECORD_DESCRIPTOR_VERSION,
             checksum_protected: true,
             b_value_bits: 1.0f64.to_bits(),
+            base_pitch_q16: 0,
             cut_inner_radius: 0,
             silent_groove_b_value_bits: 0,
+            silent_pitch_q16: 0,
+            fec_parity_len: 64,
             silent_groove: None,
             lead_out_geometry_revision: record_descriptor::LEAD_OUT_GEOMETRY_REVISION,
             spiral_clockwise: true,
@@ -4408,13 +4736,16 @@ mod attestation_tests {
             label: None,
             artwork_credit: None,
             canonical_url: None,
+            license: Some("CC0-1.0".to_string()),
             created_at: None,
             copyright_year: None,
             copyright_holder: None,
             signed_release_reference: None,
             bsc_pointer: None,
-            tone_spans: Vec::new(),
             tone_field: None,
+            seek_points: Vec::new(),
+            waveform_overview: None,
+            encryption_params: None,
             cache_encryption: None,
             chain_anchor: Some(vec![9; 8]),
             additional_signatures: Vec::new(),
@@ -4424,17 +4755,26 @@ mod attestation_tests {
             }],
             upc: Some("5060204800016".to_string()),
             deferred_attestation: Some(reference),
+            playback_speed: Some(record_core::PlaybackSpeed::Rpm45),
             playback_rpm_centi: None,
             side_topology: None,
             centre_hole: None,
             matrix_number: None,
             composition_copyright: None,
             track_credits: Vec::new(),
+            press_isrcs: Vec::new(),
+            press_upc: None,
+            release_date: None,
+            iswcs: Vec::new(),
+            content_advisory: None,
+            genre: None,
+            language: None,
         };
 
         let input = descriptor_input_from(&descriptor);
         assert_eq!(input.chain_anchor, descriptor.chain_anchor);
         assert_eq!(input.upc, descriptor.upc);
+        assert_eq!(input.license, descriptor.license);
         assert_eq!(input.isrcs.len(), 1);
         assert_eq!(input.isrcs[0].code, "GBABC2400001");
         assert!(input.deferred_attestation.is_some());
@@ -4583,30 +4923,35 @@ mod tests {
         assert_eq!(bytes.len(), DISPLAY_HEADER_LENGTH);
         assert_eq!(&bytes[0..4], DISPLAY_HEADER_MAGIC);
         assert_eq!(bytes[4], DISPLAY_HEADER_VERSION);
-        assert_eq!(bytes[5], DISPLAY_HEADER_LENGTH as u8);
-        assert_eq!(read_u16be(&bytes, 6, "display header flags").unwrap(), 0x1f);
-        assert_eq!(String::from_utf8_lossy(&bytes[16..22]), "Design");
-        assert_eq!(bytes[22], b' ');
-        assert_eq!(String::from_utf8_lossy(&bytes[56..64]), "posteriz");
-        assert_eq!(bytes[64], 18);
-        assert_eq!(read_u16be(&bytes, 65, "saturation").unwrap(), 720);
-        assert_eq!(read_u16be(&bytes, 67, "contrast").unwrap(), 640);
-        assert_eq!(read_u16be(&bytes, 69, "grain").unwrap(), 860);
-        assert_eq!(bytes[71], 3);
-        assert_eq!(read_u16be(&bytes, 72, "crop x").unwrap(), 32768);
-        assert_eq!(read_u16be(&bytes, 74, "crop y").unwrap(), 16384);
-        assert_eq!(read_u16be(&bytes, 76, "crop zoom").unwrap(), 1250);
-        assert_eq!(bytes[78], 255);
-        assert_eq!(read_u16be(&bytes, 80, "inner").unwrap(), 0);
-        assert_eq!(String::from_utf8_lossy(&bytes[82..89]), "#AABBCC");
-        assert_eq!(read_u16be(&bytes, 89, "sparkle opacity").unwrap(), 500);
+        assert_eq!(bytes[5], 0x1f);
+        assert_eq!(bytes[6], 1); // posterized
+        assert_eq!(bytes[7], 18);
+        assert_eq!(bytes[8], 3);
+        assert_eq!(bytes[9], 255);
+        assert_eq!(read_u16be(&bytes, 10, "saturation").unwrap(), 720);
+        assert_eq!(read_u16be(&bytes, 12, "contrast").unwrap(), 640);
+        assert_eq!(read_u16be(&bytes, 14, "grain").unwrap(), 860);
+        assert_eq!(read_u16be(&bytes, 16, "crop x").unwrap(), 32768);
+        assert_eq!(read_u16be(&bytes, 18, "crop y").unwrap(), 16384);
+        assert_eq!(read_u16be(&bytes, 20, "crop zoom").unwrap(), 1250);
+        assert_eq!(read_u16be(&bytes, 22, "inner").unwrap(), 0);
+        assert_eq!(bytes[24], 128);
+        assert_eq!(&bytes[25..28], &[0xAA, 0xBB, 0xCC]);
 
-        let payload_crc = read_u32be(&bytes, 8, "payload CRC").unwrap();
-        assert_eq!(payload_crc, record_core::crc32_ieee(&bytes[16..]));
-        let mut header_for_crc = bytes.clone();
-        header_for_crc[12..16].fill(0);
-        let header_crc = read_u32be(&bytes, 12, "header CRC").unwrap();
-        assert_eq!(header_crc, record_core::crc32_ieee(&header_for_crc));
+        let header_crc = read_u32be(&bytes, 28, "header CRC").unwrap();
+        assert_eq!(header_crc, record_core::crc32_ieee(&bytes[0..28]));
+
+        let decoded = decode_package_display_header_bytes(&bytes).unwrap();
+        assert!(decoded.cover_shown);
+        assert_eq!(decoded.design_preset_name, "posterized");
+        assert_eq!(decoded.posterize_levels, 18);
+        assert_eq!(decoded.quantizer, None);
+        assert_eq!(decoded.inner_px, None);
+        assert_eq!(decoded.sleeve_tone_rgb, [0xAA, 0xBB, 0xCC]);
+
+        let mut corrupted = bytes.clone();
+        corrupted[10] ^= 1;
+        assert!(decode_package_display_header_bytes(&corrupted).is_err());
 
         let item: serde_json::Value =
             serde_json::from_str(&build_package_display_header_item_json(json).unwrap()).unwrap();
@@ -4672,7 +5017,7 @@ mod tests {
         assert_eq!(item["mime"], PACKAGE_METADATA_MIME);
 
         let metadata = &item["json"];
-        assert_eq!(metadata["kind"], "bitneedle.packageMetadata");
+        assert_eq!(metadata["kind"], "wavey.packageMetadata");
         assert_eq!(metadata["version"], 1);
         assert_eq!(metadata["photoCredits"].as_array().unwrap().len(), 1);
         assert_eq!(metadata["photoCredits"][0]["position"], 1);
@@ -4905,12 +5250,12 @@ mod tests {
     fn package_fit_budget_owns_cover_and_photo_budget_policy() {
         let budget = package_fit_budget(
             &serde_json::from_str::<PackageFitBudgetInput>(
-                r#"{"capacity":9000,"baseBsc1Bytes":3000,"photoCount":4}"#,
+                r#"{"capacity":9000,"baseWvs1Bytes":3000,"photoCount":4}"#,
             )
             .unwrap(),
         );
         assert_eq!(budget.capacity, 9000);
-        assert_eq!(budget.base_bsc1_bytes, 3000);
+        assert_eq!(budget.base_wvs1_bytes, 3000);
         assert_eq!(budget.available_bytes, 6000);
         assert_eq!(budget.cover_budget_bytes, 2000);
         assert_eq!(budget.remaining_bytes, 6000);
@@ -4948,18 +5293,131 @@ mod tests {
         assert_eq!(options["sidecar"]["labelTuning"]["strength"], 0.34);
         assert_eq!(options["sidecar"]["labelTuning"]["grain"], 4);
         assert_eq!(options["sidecar"]["items"][0]["type"], "text");
-        assert!(options["sidecar"]["bsc1Base64"].is_null());
+        assert!(options["sidecar"]["wvs1Base64"].is_null());
 
-        let bsc1_options = build_package_sidecar_render_options(
+        let wvs1_options = build_package_sidecar_render_options(
             &serde_json::from_str::<PackageSidecarRenderOptionsInput>(
-                r#"{"seed":7,"capacityBytes":0,"payloadBytes":1200,"bsc1Base64":"AAAA"}"#,
+                r#"{"seed":7,"capacityBytes":0,"payloadBytes":1200,"wvs1Base64":"AAAA"}"#,
             )
             .unwrap(),
         );
-        assert_eq!(bsc1_options["sidecar"]["labelTuning"]["strength"], 0.22);
-        assert_eq!(bsc1_options["sidecar"]["labelTuning"]["grain"], 3);
-        assert_eq!(bsc1_options["sidecar"]["bsc1Base64"], "AAAA");
-        assert!(bsc1_options["sidecar"]["items"].is_null());
+        assert_eq!(wvs1_options["sidecar"]["labelTuning"]["strength"], 0.22);
+        assert_eq!(wvs1_options["sidecar"]["labelTuning"]["grain"], 3);
+        assert_eq!(wvs1_options["sidecar"]["wvs1Base64"], "AAAA");
+        assert!(wvs1_options["sidecar"]["items"].is_null());
+    }
+
+    #[test]
+    fn deflate_raw_and_first_class_item_types_round_trip() {
+        let repeated = "Wavey Record Format 1.0 liner notes. ".repeat(24);
+        let items_json = serde_json::json!([
+            {
+                "type": "text",
+                "codec": "deflate-raw",
+                "name": "liner.txt",
+                "text": repeated,
+            },
+            {
+                "type": "tapeCapsule",
+                "codec": "raw",
+                "name": "master.btd",
+                "dataBase64": general_purpose::STANDARD.encode([0x42u8; 32]),
+            },
+            {
+                "type": "pqSignatureTail",
+                "codec": "raw",
+                "name": "press-pq.sig",
+                "dataBase64": general_purpose::STANDARD.encode([0x99u8; 48]),
+            },
+            {
+                "type": "waveformSkwv",
+                "codec": "raw",
+                "name": "overview.skwv",
+                "dataBase64": general_purpose::STANDARD.encode([0x11u8; 24]),
+            }
+        ])
+        .to_string();
+
+        let wvs1 = build_sidecar_container_from_items_json(&items_json).unwrap();
+        assert_eq!(&wvs1[..4], b"WVS1");
+        let decoded = decode_sidecar_container_items(&wvs1).unwrap();
+        assert_eq!(decoded.items.len(), 4);
+        assert_eq!(decoded.items[0].codec_name, "deflate-raw");
+        assert!(
+            (decoded.items[0].stored_byte_length as usize) < repeated.len() / 4,
+            "DeflateRaw should compress repeated UTF-8 text tightly"
+        );
+        assert_eq!(decoded.items[0].text.as_deref(), Some(repeated.as_str()));
+        assert_eq!(decoded.items[1].item_type, SIDECAR_TYPE_TAPE_CAPSULE);
+        assert_eq!(decoded.items[2].item_type, SIDECAR_TYPE_PQ_SIGNATURE_TAIL);
+        assert_eq!(decoded.items[3].item_type, SIDECAR_TYPE_WAVEFORM_SKWV);
+    }
+
+    #[test]
+    fn optional_us45_dink_excludes_inner_label_pairs_while_uk_spindle_uses_full_label() {
+        let uk_pairs = build_sidecar_carrier_region_pairs(
+            576,
+            576,
+            0.5,
+            &record_core::SpiralFamily::Archimedean,
+            "single45",
+            None,
+            SidecarCarrierRegions {
+                label: true,
+                intergroove: false,
+            },
+            SIDECAR_DEFAULT_SEED,
+            None,
+            false,
+            record_descriptor::LEAD_OUT_GEOMETRY_REVISION,
+            false,
+        )
+        .unwrap();
+        let dink_pairs = build_sidecar_carrier_region_pairs(
+            576,
+            576,
+            0.5,
+            &record_core::SpiralFamily::Archimedean,
+            "single45",
+            None,
+            SidecarCarrierRegions {
+                label: true,
+                intergroove: false,
+            },
+            SIDECAR_DEFAULT_SEED,
+            None,
+            false,
+            record_descriptor::LEAD_OUT_GEOMETRY_REVISION,
+            true,
+        )
+        .unwrap();
+        assert!(uk_pairs.len() > dink_pairs.len() + 4000);
+        // Every pixel in `dink_pairs` must have r > 66 px (`dist_sq_q2 > 4 * 66^2`).
+        let min_dink_sq_q2 = 4 * 66 * 66;
+        for &(a, b) in &dink_pairs {
+            for px in [a, b] {
+                let x = px % 576;
+                let y = px / 576;
+                assert!(pixel_center_dist_sq_q2(x, y, 576, 576) > min_dink_sq_q2);
+            }
+        }
+    }
+
+    #[test]
+    fn sidecar_reed_solomon_heals_burst_corrupted_carrier_bytes() {
+        let wvs1 = build_sidecar_container_from_items_json(
+            r#"[{"type":"text","codec":"deflate-raw","name":"notes.txt","text":"Sidecar RS parity test payload"}]"#,
+        )
+        .unwrap();
+        let expected_sha = sha256_digest_bytes(&wvs1);
+        let mut wire = encode_sidecar_carrier_wire_bytes(&wvs1, 32).unwrap();
+        for b in &mut wire[0..14] {
+            *b ^= 0xFF;
+        }
+        let healed =
+            decode_and_heal_sidecar_carrier_wire_bytes(&wire, wvs1.len(), 32, Some(&expected_sha))
+                .unwrap();
+        assert_eq!(healed, wvs1);
     }
 
     #[test]

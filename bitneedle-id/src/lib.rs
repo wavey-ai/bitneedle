@@ -113,7 +113,7 @@ impl BitneedleIdKind {
             Self::Revolution => "rev",
             Self::Receipt => "rcp",
             Self::Rights => "rgt",
-            Self::Sidecar => "bsc",
+            Self::Sidecar => "wvs",
             Self::Attestation => "att",
             Self::Authorization => "aut",
         }
@@ -128,7 +128,7 @@ impl BitneedleIdKind {
             Self::Revolution => "rev_",
             Self::Receipt => "rcp_",
             Self::Rights => "rgt_",
-            Self::Sidecar => "bsc_",
+            Self::Sidecar => "wvs_",
             Self::Attestation => "att_",
             Self::Authorization => "aut_",
         }
@@ -143,7 +143,7 @@ impl BitneedleIdKind {
             "rev" => Some(Self::Revolution),
             "rcp" => Some(Self::Receipt),
             "rgt" => Some(Self::Rights),
-            "bsc" => Some(Self::Sidecar),
+            "wvs" => Some(Self::Sidecar),
             "att" => Some(Self::Attestation),
             "aut" => Some(Self::Authorization),
             _ => None,

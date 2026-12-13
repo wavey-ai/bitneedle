@@ -1,27 +1,21 @@
-# BPK1 Bitneedle Package
+# record-package (`WVP1`)
 
-BPK1 is an optional binary container for exact Bitneedle record components.
+`WVP1` (`.wvp`) is the binary transport container for Wavey 1.0 picture-record components.
 
-A package contains one BRD1 descriptor and one BRS1 stream. It can also contain one BSC1 sidecar.
-
-BPK1 transports exact BRD1, BRS1, and BSC1 bytes before PNG rendering.
-
-The encoder validates all components. It also validates cross-component lengths, hashes, and sidecar pointers.
+A package holds one `WVR1` rim descriptor and one `WVA1` groove audio stream. It may also hold a `WVS1` sidecar and a lossless `ArtworkBase` `576 x 576` PNG section whose active program groove pixels are zeroed out for high-ratio PNG compression.
 
 ```text
-BPK1
-├── BRD1
-├── BRS1
-└── BSC1 (optional)
+WVP1 (.wvp)
+├── 1: WVR1 (rim descriptor + RS parity)
+├── 2: WVA1 (FrameHeaderV2 groove audio stream)
+├── 3: WVS1 (optional DeflateRaw sidecar)
+└── 4: ARTWORK (optional lossless 576 x 576 ArtworkBase PNG)
 ```
 
-Use `encode_package` to create a package. Use `parse_package` to validate and access its sections.
+`encode_package_from_png_with_artwork` packs a rendered record PNG into a `.wvp` file, and `reconstruct_png_from_package` rebuilds the `576 x 576` RGBA record image pixel-for-pixel.
 
-See `../bitneedle-format/draft-bitneedle-picture-record-format-03.txt` for the wire format.
+See [`../bitneedle-format/wavey-record-format-1.0.txt`](../bitneedle-format/wavey-record-format-1.0.txt) (Section 15) for the normative wire layout.
 
 ## Licence
 
-This crate is source-available under the **Wavey Artist Source Licence**
-(`LICENSE`). Patent pending. All patent rights are reserved except as expressly
-granted by the licence. Commercial licensing: `label@yl.vin`.
-This crate is not open-source software.
+This crate is source-available under the **Wavey Artist Source Licence** (`LICENSE`). Patent pending. All patent rights are reserved except as expressly granted by the licence. Commercial licensing: `label@yl.vin`. This crate is not open-source software.

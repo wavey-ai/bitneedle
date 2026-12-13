@@ -10,16 +10,16 @@
   const DEFAULT_SPIRAL_MODE = "record-core";
   const DEFAULT_LABEL_STYLE = "master";
 
-  // Canonical 576px Bitneedle carrier geometry, copied from record-core's
-  // single45/ten/lp profile calculations. The runtime stays small by hard-coding
-  // these three public carrier profiles and allowing manifest-level overrides.
+  // Canonical 576px Wavey 1.0 carrier geometry (UK 7.24 mm spindle hole across
+  // all three profiles, US 45 38.1 mm dink optional, IEC 60098 Lead-Out Rev 4).
   const PROFILE_GEOMETRY = Object.freeze({
     single45: Object.freeze({
       recordProfile: "single45",
       spindleHoleRadius: 12,
       dinkRadius: 63,
       labelRadius: 151,
-      payloadInnerRadius: 169,
+      payloadInnerRadius: 177,
+      programmeInnerRadius: 175,
       payloadOuterRadius: 280,
       outerRadius: 287,
       outerRimThickness: 4,
@@ -30,24 +30,72 @@
       spindleHoleRadius: 8,
       dinkRadius: null,
       labelRadius: 114,
-      payloadInnerRadius: 130,
-      payloadOuterRadius: 280,
+      payloadInnerRadius: 138,
+      programmeInnerRadius: 135,
+      payloadOuterRadius: 279,
       outerRadius: 287,
       outerRimThickness: 4,
-      leadInBandThickness: 6,
+      leadInBandThickness: 7,
     }),
     lp: Object.freeze({
       recordProfile: "lp",
       spindleHoleRadius: 7,
       dinkRadius: null,
       labelRadius: 95,
-      payloadInnerRadius: 109,
-      payloadOuterRadius: 280,
+      payloadInnerRadius: 115,
+      programmeInnerRadius: 113,
+      payloadOuterRadius: 281,
       outerRadius: 287,
       outerRimThickness: 4,
-      leadInBandThickness: 6,
+      leadInBandThickness: 5,
     }),
   });
+
+  const Q16_ONE = 65536n;
+  const Q16_HALF = 32768n;
+  const TURN_Q24_ONE = 16777216n;
+  const TURN_Q24_HALF = 8388608n;
+  const DEFAULT_START_TURN_Q24 = 4194304n;
+  const TWO_PI_Q16 = 411775n;
+  const VARI_PITCH_MAX_DEPTH_Q16 = 29491n;
+  const VARI_PITCH_MAX_SHAPE_Q16 = 229376n;
+  const U64_MASK = 0xFFFFFFFFFFFFFFFFn;
+
+  const COS_Q24 = Int32Array.from([
+    16777216, 16776900, 16775953, 16774374, 16772163, 16769321, 16765847, 16761743,
+    16757007, 16751640, 16745643, 16739015, 16731757, 16723869, 16715352, 16706205,
+    16696429, 16686025, 16674992, 16663331, 16651044, 16638129, 16624588, 16610420,
+    16595628, 16580211, 16564169, 16547504, 16530216, 16512305, 16493773, 16474620,
+    16454846, 16434454, 16413442, 16391812, 16369565, 16346702, 16323224, 16299131,
+    16274424, 16249104, 16223173, 16196631, 16169479, 16141719, 16113350, 16084375,
+    16054795, 16024610, 15993821, 15962431, 15930439, 15897848, 15864658, 15830871,
+    15796488, 15761510, 15725939, 15689776, 15653022, 15615678, 15577747, 15539229,
+    15500126, 15460440, 15420172, 15379323, 15337895, 15295889, 15253308, 15210152,
+    15166424, 15122124, 15077256, 15031819, 14985817, 14939251, 14892122, 14844432,
+    14796184, 14747378, 14698017, 14648103, 14597637, 14546622, 14495059, 14442951,
+    14390298, 14337104, 14283370, 14229098, 14174291, 14118950, 14063077, 14006675,
+    13949745, 13892291, 13834313, 13775814, 13716797, 13657263, 13597215, 13536656,
+    13475586, 13414009, 13351928, 13289343, 13226258, 13162675, 13098597, 13034026,
+    12968963, 12903413, 12837376, 12770857, 12703856, 12636378, 12568423, 12499995,
+    12431097, 12361731, 12291899, 12221604, 12150850, 12079638, 12007971, 11935852,
+    11863283, 11790268, 11716809, 11642909, 11568571, 11493797, 11418590, 11342953,
+    11266890, 11190402, 11113493, 11036165, 10958422, 10880266, 10801701, 10722729,
+    10643353, 10563577, 10483403, 10402834, 10321873, 10240524, 10158790, 10076672,
+    9994176, 9911303, 9828057, 9744441, 9660458, 9576112, 9491405, 9406340,
+    9320922, 9235152, 9149035, 9062573, 8975771, 8888630, 8801154, 8713348,
+    8625213, 8536753, 8447972, 8358873, 8269459, 8179734, 8089701, 7999364,
+    7908725, 7817788, 7726557, 7635036, 7543226, 7451133, 7358759, 7266109,
+    7173184, 7079990, 6986529, 6892805, 6798821, 6704582, 6610090, 6515349,
+    6420363, 6325135, 6229669, 6133968, 6038037, 5941878, 5845495, 5748893,
+    5652074, 5555042, 5457801, 5360355, 5262706, 5164860, 5066819, 4968587,
+    4870169, 4771567, 4672785, 4573827, 4474698, 4375399, 4275936, 4176312,
+    4076531, 3976596, 3876512, 3776281, 3675909, 3575398, 3474752, 3373976,
+    3273072, 3172046, 3070900, 2969638, 2868265, 2766783, 2665197, 2563511,
+    2461729, 2359854, 2257890, 2155841, 2053710, 1951503, 1849222, 1746871,
+    1644455, 1541976, 1439440, 1336849, 1234209, 1131521, 1028791, 926023,
+    823219, 720384, 617523, 514638, 411733, 308814, 205882, 102943,
+    0,
+  ]);
 
   function clamp(value, min, max, fallback = min) {
     const number = Number(value);
@@ -76,9 +124,10 @@
 
   function normalizeProfileName(value) {
     const name = String(value || "single45").trim();
-    if (name === "single45" || name === "45" || name === "single") return "single45";
-    if (name === "lp" || name === "LP" || name === "album") return "lp";
-    if (name === "ten" || name === "10" || name === "ten45") return "ten";
+    const lower = name.toLowerCase();
+    if (lower === "single45" || lower === "45" || lower === "single" || lower === "7" || lower === "7in" || lower === "seven") return "single45";
+    if (lower === "lp" || lower === "album" || lower === "12" || lower === "12in") return "lp";
+    if (lower === "ten" || lower === "10" || lower === "10in" || lower === "ten45") return "ten";
     throw new Error(`Unknown Bitneedle record profile: ${value}`);
   }
 
@@ -86,10 +135,17 @@
     const name = normalizeProfileName(profile);
     const base = PROFILE_GEOMETRY[name];
     const geometry = { ...base };
+    let customInner = false;
     for (const [key, value] of Object.entries(overrides || {})) {
       if (value !== undefined && value !== null && value !== "") {
         geometry[key] = typeof base[key] === "number" ? int(value, base[key]) : value;
+        if (key === "labelRadius" || key === "payloadInnerRadius" || key === "programmeInnerRadius") {
+          customInner = true;
+        }
       }
+    }
+    if (customInner && !hasOwn(overrides || {}, "programmeInnerRadius")) {
+      geometry.programmeInnerRadius = geometry.payloadInnerRadius;
     }
     geometry.recordProfile = name;
     return geometry;
@@ -198,32 +254,305 @@
     return written === count ? out : out.slice(0, written * 4);
   }
 
+  function isqrtU64(n) {
+    let rem = n > 0n ? n : 0n;
+    let res = 0n;
+    let bit = 1n << 62n;
+    while (bit > rem) bit >>= 2n;
+    while (bit !== 0n) {
+      if (rem >= res + bit) {
+        rem -= res + bit;
+        res = (res >> 1n) + bit;
+      } else {
+        res >>= 1n;
+      }
+      bit >>= 2n;
+    }
+    return res;
+  }
+
+  function clampBig(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function remEuclidBig(a, m) {
+    const r = a % m;
+    return r < 0n ? r + m : r;
+  }
+
+  function interpQuarterCosQ24(v) {
+    if (v >= 16384) return 0n;
+    const idx = v >>> 6;
+    const frac = BigInt(v & 63);
+    const c0 = BigInt(COS_Q24[idx]);
+    const c1 = BigInt(COS_Q24[idx + 1]);
+    return ((c0 * (64n - frac)) + (c1 * frac) + 32n) >> 6n;
+  }
+
+  function cosTurnQ16ToQ24(turnQ16) {
+    const u = Number(remEuclidBig(turnQ16, 65536n));
+    switch (u >>> 14) {
+      case 0: return interpQuarterCosQ24(u);
+      case 1: return -interpQuarterCosQ24(32768 - u);
+      case 2: return -interpQuarterCosQ24(u - 32768);
+      default: return interpQuarterCosQ24(65536 - u);
+    }
+  }
+
+  function sinTurnQ16ToQ24(turnQ16) {
+    return cosTurnQ16ToQ24(turnQ16 - 16384n);
+  }
+
+  function cosSinTurnQ24(angleTurnQ24) {
+    const turnQ16 = (angleTurnQ24 + 128n) >> 8n;
+    return [cosTurnQ16ToQ24(turnQ16), sinTurnQ16ToQ24(turnQ16)];
+  }
+
+  function bValueToPitchPerTurnQ16(bValue) {
+    if (!(Number.isFinite(bValue) && bValue > 0)) return 1n;
+    const scaled = Math.round(bValue * (2 * Math.PI) * 65536);
+    return BigInt(Math.max(1, Math.min(0xFFFFFFFF, scaled)));
+  }
+
+  function pxToQ16(px) {
+    return BigInt(Math.round(Number(px) * 65536));
+  }
+
+  function radiansToTurnQ24(angleRad) {
+    if (Math.abs(angleRad - Math.PI / 2) < 1e-12) return DEFAULT_START_TURN_Q24;
+    return BigInt(Math.round((angleRad / (2 * Math.PI)) * 16777216));
+  }
+
+  function splitmix64(stateObj) {
+    stateObj.s = (stateObj.s + 0x9E3779B97F4A7C15n) & U64_MASK;
+    let z = stateObj.s;
+    z = ((z ^ (z >> 30n)) * 0xBF58476D1CE4E5B9n) & U64_MASK;
+    z = ((z ^ (z >> 27n)) * 0x94D049BB133111EBn) & U64_MASK;
+    return (z ^ (z >> 31n)) & U64_MASK;
+  }
+
+  function drawU16(stateObj) {
+    return splitmix64(stateObj) >> 48n;
+  }
+
+  function rationalWaveshapeQ16(waveQ16, shapeQ16) {
+    if (shapeQ16 <= 0n) return clampBig(waveQ16, -Q16_ONE, Q16_ONE);
+    const x = clampBig(waveQ16, -Q16_ONE, Q16_ONE);
+    const absX = x < 0n ? -x : x;
+    const num = x * (Q16_ONE + shapeQ16);
+    const den = Q16_ONE + ((shapeQ16 * absX) >> 16n);
+    return clampBig(num / (den > 1n ? den : 1n), -Q16_ONE, Q16_ONE);
+  }
+
+  function buildIntegerModulator(family, outerQ16, innerQ16, basePitchQ16) {
+    if (!family || family.kind === "archimedean" || family === "archimedean") {
+      return () => Q16_ONE;
+    }
+    if (family.kind === "loudnessVariPitch") {
+      const contour = Array.isArray(family.contour)
+        ? family.contour.map((v) => Math.max(0, Math.min(15, Number(v) | 0)))
+        : [];
+      if (!contour.length) return () => Q16_ONE;
+      const reqDepthQ16 = clampBig(
+        BigInt(Math.round(Number(family.depth || 0) * 65536)),
+        0n,
+        VARI_PITCH_MAX_DEPTH_Q16,
+      );
+      const headroomQ16 = basePitchQ16 > Q16_ONE ? basePitchQ16 - Q16_ONE : 0n;
+      const maxSafeQ16 = clampBig(
+        (headroomQ16 * Q16_ONE) / (basePitchQ16 > 1n ? basePitchQ16 : 1n),
+        0n,
+        VARI_PITCH_MAX_DEPTH_Q16,
+      );
+      const effDepthQ16 = reqDepthQ16 < maxSafeQ16 ? reqDepthQ16 : maxSafeQ16;
+      if (effDepthQ16 <= 0n) return () => Q16_ONE;
+      let sumQ12 = 0n;
+      for (const v of contour) sumQ12 += BigInt(v) << 12n;
+      const meanCQ12 = sumQ12 / BigInt(contour.length);
+      const last = contour.length - 1;
+      return (sweptTurnQ24) => {
+        const s = sweptTurnQ24 > 0n ? sweptTurnQ24 : 0n;
+        const turnIdx = Number(s >> 24n);
+        const fracQ12 = (s >> 12n) & 0xFFFn;
+        const i0 = Math.min(turnIdx, last);
+        const i1 = Math.min(turnIdx + 1, last);
+        const c0Q12 = BigInt(contour[i0]) << 12n;
+        const c1Q12 = BigInt(contour[i1]) << 12n;
+        const cQ12 = ((c0Q12 * (4096n - fracQ12)) + (c1Q12 * fracQ12)) >> 12n;
+        const devQ16 = clampBig(((cQ12 - meanCQ12) * Q16_ONE) / 30720n, -Q16_ONE, Q16_ONE);
+        const f = Q16_ONE + ((effDepthQ16 * devQ16) >> 16n);
+        return f > Q16_HALF ? f : Q16_HALF;
+      };
+    }
+    if (family.kind === "variPitch") {
+      const seed = BigInt(family.seed || 0) & U64_MASK;
+      const depthQ16 = clampBig(BigInt(Math.round(Number(family.depth || 0) * 65536)), 0n, VARI_PITCH_MAX_DEPTH_Q16);
+      const maxFire = VARI_PITCH_MAX_DEPTH_Q16 > depthQ16 ? VARI_PITCH_MAX_DEPTH_Q16 - depthQ16 : 0n;
+      const fireQ16 = clampBig(BigInt(Math.round(Number(family.fire || 0) * 65536)), 0n, maxFire);
+      const defQ16 = clampBig(BigInt(Math.round(Number(family.definition || 0) * 65536)), 0n, Q16_ONE);
+      const shapeQ16 = (VARI_PITCH_MAX_SHAPE_Q16 * defQ16 + Q16_HALF) >> 16n;
+      const spanQ16 = outerQ16 > innerQ16 ? outerQ16 - innerQ16 : 0n;
+      const rawSweep = (spanQ16 * Q16_ONE) / (basePitchQ16 > 1n ? basePitchQ16 : 1n);
+      const sweepTurnsQ16 = rawSweep > Q16_ONE ? rawSweep : Q16_ONE;
+      const tuning = family.tuning || {};
+      const wave1Q8 = clampBig(BigInt(Math.round(Number(tuning.waveOneCycles ?? 5.4) * 256)), 26n, 15360n);
+      const wave2Q8 = clampBig(BigInt(Math.round(Number(tuning.waveTwoCycles ?? 2.2) * 256)), 26n, 15360n);
+      const balanceQ16 = clampBig(BigInt(Math.round(Number(tuning.waveBalance ?? 0.62) * 65536)), 0n, Q16_ONE);
+      const auraWidthQ16 = clampBig(BigInt(Math.round(Number(tuning.auraWidth ?? 0.3) * 65536)), 3277n, 58982n);
+      const fireCyclesQ8 = clampBig(BigInt(Math.round(Number(tuning.fireCycles ?? 14.0) * 256)), 128n, 30720n);
+      const placement = String(family.placement || "even").toLowerCase();
+
+      const character = { s: seed >> 32n };
+      const p1Base = drawU16(character);
+      const p2Base = drawU16(character);
+      const c1BendQ16 = 60293n + ((10486n * drawU16(character)) >> 16n);
+      const c2BendQ16 = 60293n + ((10486n * drawU16(character)) >> 16n);
+      const cycles1Q16 = ((wave1Q8 << 8n) * c1BendQ16) >> 16n;
+      const cycles2Q16 = ((wave2Q8 << 8n) * c2BendQ16) >> 16n;
+
+      const micro = { s: (seed & 0xFFFFFFFFn) | 0x5EED000000000000n };
+      const j1Q16 = Q16_ONE + (((drawU16(micro) - Q16_HALF) * 2621n) >> 16n);
+      const j2Q16 = Q16_ONE + (((drawU16(micro) - Q16_HALF) * 2621n) >> 16n);
+      const d1Q16 = ((drawU16(micro) - Q16_HALF) * 1044n) >> 16n;
+      const d2Q16 = ((drawU16(micro) - Q16_HALF) * 1044n) >> 16n;
+
+      drawU16(character);
+      const fireJitterQ16 = Q16_ONE + (((drawU16(character) - Q16_HALF) * 2621n) >> 16n);
+      const firePhaseQ16 = drawU16(character);
+
+      const rawP1 = (((sweepTurnsQ16 * Q16_ONE) / (cycles1Q16 > 1n ? cycles1Q16 : 1n)) * j1Q16) >> 16n;
+      const rawP2 = (((sweepTurnsQ16 * Q16_ONE) / (cycles2Q16 > 1n ? cycles2Q16 : 1n)) * j2Q16) >> 16n;
+      const p1TurnsQ16 = rawP1 > 150733n ? rawP1 : 150733n;
+      const p2TurnsQ16 = rawP2 > 242483n ? rawP2 : 242483n;
+      const rawFireBase = (sweepTurnsQ16 * 256n) / (fireCyclesQ8 > 1n ? fireCyclesQ8 : 1n);
+      const fireBase = rawFireBase > 150733n ? rawFireBase : 150733n;
+      const rawFirePeriod = (fireBase * fireJitterQ16) >> 16n;
+      const firePeriodTurnsQ16 = rawFirePeriod > 150733n ? rawFirePeriod : 150733n;
+      const phase1Q16 = remEuclidBig(p1Base + d1Q16, Q16_ONE);
+      const phase2Q16 = remEuclidBig(p2Base + d2Q16, Q16_ONE);
+      const weight1Q16 = balanceQ16;
+      const weight2Q16 = Q16_ONE - balanceQ16;
+
+      return (sweptTurnQ24) => {
+        const sweptTurnQ16 = sweptTurnQ24 >> 8n;
+        const arg1Q16 = ((sweptTurnQ16 * Q16_ONE) / p1TurnsQ16) + phase1Q16;
+        const arg2Q16 = ((sweptTurnQ16 * Q16_ONE) / p2TurnsQ16) + phase2Q16;
+        const s1Q16 = sinTurnQ16ToQ24(arg1Q16) >> 8n;
+        const s2Q16 = sinTurnQ16ToQ24(arg2Q16) >> 8n;
+        const combinedQ16 = ((weight1Q16 * s1Q16) + (weight2Q16 * s2Q16)) >> 16n;
+        const waveQ16 = rationalWaveshapeQ16(combinedQ16, shapeQ16);
+        let fireTermQ16 = 0n;
+        if (fireQ16 > 0n && placement !== "even") {
+          const towardQ16 = clampBig((sweptTurnQ16 * Q16_ONE) / sweepTurnsQ16, 0n, Q16_ONE);
+          const wQ16 = auraWidthQ16 > 1n ? auraWidthQ16 : 1n;
+          const w15Q16 = (wQ16 * 3n) >> 1n;
+          const riseQ16 = placement === "inner"
+            ? clampBig(((towardQ16 - (Q16_ONE - w15Q16)) * Q16_ONE) / wQ16, 0n, Q16_ONE)
+            : clampBig(((w15Q16 - towardQ16) * Q16_ONE) / wQ16, 0n, Q16_ONE);
+          const rise2Q16 = (riseQ16 * riseQ16) >> 16n;
+          const smoothQ16 = (rise2Q16 * (3n * Q16_ONE - 2n * riseQ16)) >> 16n;
+          const fArgQ16 = ((sweptTurnQ16 * Q16_ONE) / firePeriodTurnsQ16) + firePhaseQ16;
+          const fSinQ16 = sinTurnQ16ToQ24(fArgQ16) >> 8n;
+          const fWaveQ16 = rationalWaveshapeQ16(fSinQ16, shapeQ16);
+          const auraFireQ16 = (fireQ16 * smoothQ16) >> 16n;
+          fireTermQ16 = (auraFireQ16 * fWaveQ16) >> 16n;
+        }
+        const f = Q16_ONE + ((depthQ16 * waveQ16) >> 16n) + fireTermQ16;
+        return f > 4096n ? f : 4096n;
+      };
+    }
+    return () => Q16_ONE;
+  }
+
+  function joinGrooveChain(ordered, width, start = 0) {
+    if (start >= ordered.length) return;
+    const adjacent = (left, right) => {
+      const lx = left % width;
+      const ly = (left / width) | 0;
+      const rx = right % width;
+      const ry = (right / width) | 0;
+      return Math.abs(lx - rx) <= 1 && Math.abs(ly - ry) <= 1;
+    };
+    const kept = [];
+    const protect = start > 0 ? 1 : 0;
+    if (start > 0) kept.push(ordered[start - 1]);
+    for (let idx = start; idx < ordered.length; idx += 1) {
+      kept.push(ordered[idx]);
+      while (kept.length >= 3) {
+        const middle = kept.length - 2;
+        if (middle < protect) break;
+        if (adjacent(kept[kept.length - 3], kept[kept.length - 1])) {
+          kept.splice(middle, 1);
+        } else {
+          break;
+        }
+      }
+    }
+    ordered.length = start - protect;
+    for (let i = 0; i < kept.length; i += 1) ordered.push(kept[i]);
+  }
+
+  function arcStepTurnQ24(radiusQ16, localPitchQ16, pixelGapQ12) {
+    const r = radiusQ16 > 0n ? radiusQ16 : 0n;
+    const p = localPitchQ16 > 1n ? localPitchQ16 : 1n;
+    const g = pixelGapQ12 > 1n ? pixelGapQ12 : 1n;
+    const circQ12 = ((r * TWO_PI_Q16) + Q16_HALF) >> 20n;
+    const pitchQ12 = (p + 8n) >> 4n;
+    const hypSq = circQ12 * circQ12 + pitchQ12 * pitchQ12;
+    const arcQ12 = isqrtU64(hypSq) || 1n;
+    const step = (g << 24n) / arcQ12;
+    return step > 1n ? step : 1n;
+  }
+
   function traceRecordSpiral({
     width = DEFAULT_SIZE,
     height = DEFAULT_SIZE,
     bValue,
     pitch,
+    spiralFamily,
     startAngle = DEFAULT_START_ANGLE,
     pixelGap = 1,
-    clockwise = true,
+    clockwise = false,
     outerRadius,
     innerRadius = 0,
   }) {
     const centerX = width / 2;
     const centerY = height / 2;
-    const recordRadius = Math.min(width, height) / 2;
+    const maxOuter = Math.min(width, height) / 2 - 1;
     const resolvedPitch = Number(pitch || bValue);
     if (!(resolvedPitch > 0)) throw new Error("A positive spiral pitch is required.");
-    const boundedOuter = Math.min(Number(outerRadius), recordRadius - 1);
+    const boundedOuter = Math.min(Number(outerRadius), maxOuter);
     const boundedInner = Math.max(0, Number(innerRadius) || 0);
+
+    const outerQ16 = pxToQ16(boundedOuter);
+    const rawInnerQ16 = pxToQ16(boundedInner);
+    const innerQ16 = rawInnerQ16 > 0n ? rawInnerQ16 : 0n;
+    const basePitchQ16 = bValueToPitchPerTurnQ16(resolvedPitch);
+    const startTurnQ24 = radiansToTurnQ24(startAngle);
+    const rawGapQ12 = BigInt(Math.round(Number(pixelGap) * 4096));
+    const pixelGapQ12 = rawGapQ12 > 1n ? rawGapQ12 : 1n;
+    const centerXQ16 = BigInt(width) << 15n;
+    const centerYQ16 = BigInt(height) << 15n;
+
     const occupied = new Uint8Array(width * height);
     const ordered = [];
-    let sweptTheta = 0;
-    let angle = startAngle;
-    let radius = boundedOuter;
-    while (radius >= boundedInner) {
-      const x = jsRound(centerX + radius * Math.cos(angle));
-      const y = jsRound(centerY - radius * Math.sin(angle));
+    const factorFn = buildIntegerModulator(spiralFamily, outerQ16, innerQ16, basePitchQ16);
+
+    let sweptTurnQ24 = 0n;
+    let effTurnQ24 = 0n;
+    let radiusQ16 = outerQ16;
+    let angleTurnQ24 = startTurnQ24;
+
+    while (radiusQ16 >= innerQ16) {
+      const rawFactor = factorFn(sweptTurnQ24);
+      const factorQ16 = rawFactor > 1n ? rawFactor : 1n;
+      const localPitchQ16 = ((basePitchQ16 * factorQ16) + Q16_HALF) >> 16n;
+
+      const [cosQ24, sinQ24] = cosSinTurnQ24(angleTurnQ24);
+      const dxQ16 = ((radiusQ16 * cosQ24) + TURN_Q24_HALF) >> 24n;
+      const dyQ16 = ((radiusQ16 * sinQ24) + TURN_Q24_HALF) >> 24n;
+      const x = Number((centerXQ16 + dxQ16 + Q16_HALF) >> 16n);
+      const y = Number((centerYQ16 - dyQ16 + Q16_HALF) >> 16n);
       if (x >= 0 && x < width && y >= 0 && y < height) {
         const pixelIndex = y * width + x;
         if (occupied[pixelIndex] === 0) {
@@ -231,31 +560,54 @@
           ordered.push(pixelIndex);
         }
       }
-      const thetaStep = pixelGap / Math.sqrt(radius * radius + resolvedPitch * resolvedPitch);
-      sweptTheta += thetaStep;
-      angle = startAngle + (clockwise ? -sweptTheta : sweptTheta);
-      radius = boundedOuter - resolvedPitch * sweptTheta;
+
+      const dTurnQ24 = arcStepTurnQ24(radiusQ16, localPitchQ16 > 1n ? localPitchQ16 : 1n, pixelGapQ12);
+      sweptTurnQ24 += dTurnQ24;
+      effTurnQ24 += ((dTurnQ24 * factorQ16) + Q16_HALF) >> 16n;
+      angleTurnQ24 = clockwise ? startTurnQ24 - sweptTurnQ24 : startTurnQ24 + sweptTurnQ24;
+
+      const turnsWhole = effTurnQ24 >> 24n;
+      const turnsFrac = effTurnQ24 & 0xFFFFFFn;
+      const descentQ16 = basePitchQ16 * turnsWhole + (((basePitchQ16 * turnsFrac) + TURN_Q24_HALF) >> 24n);
+      radiusQ16 = outerQ16 - descentQ16;
     }
+
+    joinGrooveChain(ordered, width, 0);
     return { occupied, ordered, centerX, centerY };
   }
 
-  function buildPayloadSpiralIndices({ width, height, bValue, geometry }) {
+  function buildPayloadSpiralIndices({
+    width,
+    height,
+    bValue,
+    geometry,
+    clockwise = false,
+    spiralFamily,
+  }) {
+    const outer = Number(geometry.payloadOuterRadius);
+    const inner = Number(geometry.programmeInnerRadius ?? geometry.payloadInnerRadius);
     const traced = traceRecordSpiral({
       width,
       height,
       bValue,
-      outerRadius: geometry.payloadOuterRadius,
+      spiralFamily,
+      clockwise,
+      outerRadius: outer,
       innerRadius: 0,
     });
+    const inner2 = 2 * inner;
+    const innerSq4x = inner2 * inner2;
+    const outer2 = 2 * outer;
+    const outerSq4x = outer2 * outer2;
     const indices = [];
     for (const pixelIndex of traced.ordered) {
       if (traced.occupied[pixelIndex] === 0) continue;
       const x = pixelIndex % width;
-      const y = Math.floor(pixelIndex / width);
-      const dx = x - traced.centerX;
-      const dy = y - traced.centerY;
-      const distance = Math.sqrt(dx * dx + dy * dy);
-      if (distance > geometry.payloadInnerRadius && distance < geometry.payloadOuterRadius) {
+      const y = (pixelIndex / width) | 0;
+      const dx2 = 2 * x - width;
+      const dy2 = 2 * y - height;
+      const distSq4x = dx2 * dx2 + dy2 * dy2;
+      if (distSq4x > innerSq4x && distSq4x < outerSq4x) {
         indices.push(pixelIndex);
       }
     }
@@ -263,18 +615,97 @@
   }
 
   function countAnnulusPixels(width, height, geometry) {
-    const centerX = width / 2;
-    const centerY = height / 2;
+    const outer = Number(geometry.payloadOuterRadius);
+    const inner = Number(geometry.programmeInnerRadius ?? geometry.payloadInnerRadius);
+    const inner2 = 2 * inner;
+    const innerSq4x = inner2 * inner2;
+    const outer2 = 2 * outer;
+    const outerSq4x = outer2 * outer2;
     let count = 0;
     for (let y = 0; y < height; y += 1) {
+      const dy2 = 2 * y - height;
+      const dySq = dy2 * dy2;
       for (let x = 0; x < width; x += 1) {
-        const dx = x - centerX;
-        const dy = y - centerY;
-        const distance = Math.sqrt(dx * dx + dy * dy);
-        if (distance > geometry.payloadInnerRadius && distance < geometry.payloadOuterRadius) count += 1;
+        const dx2 = 2 * x - width;
+        const distSq4x = dx2 * dx2 + dySq;
+        if (distSq4x > innerSq4x && distSq4x < outerSq4x) count += 1;
       }
     }
     return count;
+  }
+
+  function unpackToneFieldCells(gridSize, packedBytes) {
+    const n = Number(gridSize) | 0;
+    if (n < 1 || n > 64) throw new Error(`ToneField gridSize ${gridSize} is out of bounds`);
+    const bytes = packedBytes instanceof Uint8Array ? packedBytes : new Uint8Array(packedBytes);
+    const totalBits = bytes.length * 8;
+    let bitPos = 0;
+    const readBit = () => {
+      if (bitPos >= totalBits) throw new Error("Truncated ToneField bitstream");
+      const b = bytes[bitPos >>> 3];
+      const shift = 7 - (bitPos & 7);
+      bitPos += 1;
+      return (b >>> shift) & 1;
+    };
+    const readBits = (count) => {
+      let val = 0;
+      for (let k = 0; k < count; k += 1) val = (val << 1) | readBit();
+      return val;
+    };
+    const totalChannels = n * n * 3;
+    const zValues = [];
+    let prevZeroSpace = false;
+    while (zValues.length < totalChannels) {
+      if (readBit() === 0) {
+        if (prevZeroSpace) throw new Error("Non-canonical unmerged zero run in ToneField");
+        if (readBit() === 0) {
+          zValues.push(0);
+          prevZeroSpace = true;
+        } else {
+          const count = readBits(6) + 2;
+          if (zValues.length + count > totalChannels) throw new Error("ToneField zero run overflow");
+          for (let k = 0; k < count; k += 1) zValues.push(0);
+          prevZeroSpace = count < 65;
+        }
+      } else {
+        prevZeroSpace = false;
+        if (readBit() === 0) zValues.push(1 + readBits(1));
+        else if (readBit() === 0) zValues.push(3 + readBits(2));
+        else if (readBit() === 0) zValues.push(7 + readBits(3));
+        else if (readBit() === 0) zValues.push(15 + readBits(4));
+        else zValues.push(31);
+      }
+    }
+    if (totalBits - bitPos >= 8) throw new Error("Trailing bytes in ToneField bitstream");
+    for (let pos = bitPos; pos < totalBits; pos += 1) {
+      if (((bytes[pos >>> 3] >>> (7 - (pos & 7))) & 1) !== 0) {
+        throw new Error("Non-zero padding bit in ToneField bitstream");
+      }
+    }
+    const deq5 = (q) => Math.floor((Math.min(31, q) * 255 + 15) / 31);
+    const cells = Array.from({ length: n * n }, () => [0, 0, 0]);
+    const plane = new Uint8Array(n * n);
+    let zIdx = 0;
+    for (let ch = 0; ch < 3; ch += 1) {
+      plane.fill(0);
+      for (let gy = 0; gy < n; gy += 1) {
+        for (let gx = 0; gx < n; gx += 1) {
+          let pred = 16;
+          if (gx > 0 && gy === 0) pred = plane[gx - 1];
+          else if (gx === 0 && gy > 0) pred = plane[(gy - 1) * n];
+          else if (gx > 0 && gy > 0) {
+            const cg = plane[gy * n + (gx - 1)] + plane[(gy - 1) * n + gx] - plane[(gy - 1) * n + (gx - 1)];
+            pred = Math.max(0, Math.min(31, cg));
+          }
+          const z = zValues[zIdx++];
+          const s = (z & 1) === 0 ? (z >>> 1) : -((z + 1) >>> 1);
+          const q = (((pred + s) % 32) + 32) % 32;
+          plane[gy * n + gx] = q;
+          cells[gy * n + gx][ch] = deq5(q);
+        }
+      }
+    }
+    return cells;
   }
 
   function estimateBValue(pixelCount, geometry) {
@@ -493,7 +924,10 @@
       });
     }
 
-    drawCircle(context, cx, cy, geometry.spindleHoleRadius + 4, "#ffffff", "#dddddd", 2);
+    const holeRadius = manifest.dink && geometry.dinkRadius
+      ? geometry.dinkRadius
+      : geometry.spindleHoleRadius;
+    drawCircle(context, cx, cy, holeRadius, "#ffffff", "#dddddd", 2);
   }
 
   function drawMasterLabel(context, manifest, loaded) {
@@ -579,8 +1013,11 @@
       });
     }
 
+    const holeRadius = manifest.dink && geometry.dinkRadius
+      ? geometry.dinkRadius
+      : geometry.spindleHoleRadius;
     context.beginPath();
-    context.arc(cx, cy, 11, 0, Math.PI * 2);
+    context.arc(cx, cy, holeRadius, 0, Math.PI * 2);
     context.fill();
 
     if (loaded.artwork) {
@@ -609,7 +1046,7 @@
     }
 
     context.beginPath();
-    context.arc(cx, cy, 11, 0, Math.PI * 2);
+    context.arc(cx, cy, holeRadius, 0, Math.PI * 2);
     context.fillStyle = "#fff";
     context.fill();
     context.strokeStyle = "#ddd";
@@ -1002,6 +1439,7 @@
   }
 
   globalScope.BitneedleOrdinal = Object.freeze({
+    COS_Q24,
     PROFILE_GEOMETRY,
     buildPayloadSpiralIndices,
     bootstrap,
@@ -1017,6 +1455,7 @@
     parseManifest,
     renderRecord,
     traceRecordSpiral,
+    unpackToneFieldCells,
     validateManifest,
   });
 })(globalThis);

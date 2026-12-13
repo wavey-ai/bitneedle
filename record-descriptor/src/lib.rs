@@ -3,66 +3,90 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Public Bitneedle BRD1 descriptor wire-format and decoding primitives.
+//! Public Wavey 1.0 `WVR1` rim descriptor wire-format, encoding, decoding,
+//! self-healing Reed-Solomon FEC, and cryptographic commitment primitives.
 //!
-//! This crate is the authoritative BRD1 carrier-descriptor wire contract. It
-//! describes how the record stream is located and encoded in the PNG carrier.
-//! `record-core` defines BRS1 payload-entry semantics, programme-time
-//! revolution duration, track timing, GAP timing, and the relation between
-//! payload entries and programme revolutions.
-//!
-//! Every segment here is binary. JSON descriptor segments, Brotli
-//! compatibility envelopes, base64 and hex wire representations, and
-//! record-creation policy live outside this crate.
+//! `WVR1` splits the rim descriptor into three regions:
+//! 1. **32-byte Fixed Rim Prefix** (`b"WVR1"`, version `1`, flags, profile,
+//!    groove mode, `core_len`, `trailer_len`, `audio_byte_len`, `base_pitch_q16`,
+//!    `cut_inner_radius`, `fec_parity_len`, `silent_pitch_q16`, `prefix_crc32`).
+//! 2. **Immutable Press Core** (`core_len` bytes, ascending tags `0x01..=0x07`
+//!    with minimal LEB128 lengths + trailing `core_crc32`). Tags `0x01..=0x06`
+//!    form the exact signed identity preimage (`descriptor_commitment`).
+//! 3. **Post-Press Mutable Trailer** (`trailer_len` bytes, ascending tags
+//!    `0x10..=0x12` + trailing `trailer_crc32`), carrying `WVS1` sidecar
+//!    pointers, deferred ISRC/GTIN/chain-anchor registrations, and local cache
+//!    bindings *outside* `descriptor_commitment` so post-press additions never
+//!    create circular hash dependencies, followed by an optional interleaved
+//!    systematic `GF(256)` Reed-Solomon parity tail (`fec_parity_len` bytes).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload as AeadPayload};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
-use record_core::{SpiralFamily, SPIRAL_FAMILY_VARI_PITCH_CODE};
+use record_core::fec::{encode_interleaved_rs_parity, repair_interleaved_rs_in_place};
+use record_core::q16_spiral::{
+    b_value_to_pitch_per_turn_q16, pitch_per_turn_q16_to_b_value, Q16_ONE,
+};
+use record_core::varuint::{decode_varuint, encode_varuint};
+use record_core::{
+    Nte1StreamHeader, PlaybackSpeed, SpiralFamily, VariPitchPlacement, VariPitchTuning,
+    SPIRAL_FAMILY_LOUDNESS_VARI_PITCH_CODE, SPIRAL_FAMILY_VARI_PITCH_CODE,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::convert::TryInto;
 
-pub const RECORD_DESCRIPTOR_MAGIC: &[u8; 4] = b"BRD1";
-pub const RECORD_DESCRIPTOR_VERSION: u8 = 4;
-/// The private "house" descriptor version: identical to v2 except it may
-/// carry a [`SEGMENT_SPIRAL_GEOMETRY`] segment declaring the groove's
-/// [`SpiralFamily`]. A v3 record without that segment is strict Archimedean.
-/// This version is local. v2 is the wire version of every Archimedean record.
-pub const RECORD_DESCRIPTOR_VERSION_HOUSE: u8 = 5;
-/// The prefix holds the magic, the version, the three lengths, the `b` of the
-/// payload spiral, and the cut geometry. The cut geometry gives the radius at
-/// which the groove of the programme stops, and the feed that the silent groove is
-/// cut at. Those two values let a reader with the PNG alone traverse the whole
-/// groove, including the silent groove The prefix is painted in the header spiral at
-/// the rim, so a reader gets it first.
-pub const RECORD_DESCRIPTOR_PREFIX_LENGTH: usize = 29;
+pub const RECORD_DESCRIPTOR_MAGIC: &[u8; 4] = b"WVR1";
+pub const RECORD_DESCRIPTOR_VERSION: u8 = 1;
+pub const RECORD_DESCRIPTOR_PREFIX_LENGTH: usize = 32;
 
-/// How many bits of a metadata or groove-carrier stream each pixel carries.
-///
-/// Every non-programme groove band — lead-in, silent groove, and run-out
-/// trailer — uses self-bootstrapping 2-2-2 RGB-LSB coding: two low bits per
-/// channel (`R & 3`, `G & 3`, `B & 3`), giving six bits per pixel. A decoder
-/// reads any band directly with zero prior palette or tone-field knowledge,
-/// while an encoder is free to paint the upper six bits of each channel in
-/// any visual colour (continuous tone field, vinyl contrast accent, dither,
-/// or neutral grey for untoned records).
+/// Default systematic interleaved `GF(256)` Reed-Solomon parity tail appended to
+/// `WVR1` descriptors (`64 B` heals up to `32` unknown corrupted bytes = `42`
+/// scratched 6-bpp rim pixels automatically).
+pub const DEFAULT_WVR1_FEC_PARITY_BYTES: u16 = 64;
+
+// WVR1 prefix flags (byte 5)
+pub const WVR1_FLAG_CLOCKWISE: u8 = 0x01;
+pub const WVR1_FLAG_ENCRYPTED: u8 = 0x02;
+pub const WVR1_FLAG_HAS_SIDECAR: u8 = 0x04;
+pub const WVR1_FLAG_HAS_DEFERRED: u8 = 0x08;
+pub const WVR1_FLAG_HAS_FEC: u8 = 0x10;
+pub const WVR1_KNOWN_FLAGS: u8 = WVR1_FLAG_CLOCKWISE
+    | WVR1_FLAG_ENCRYPTED
+    | WVR1_FLAG_HAS_SIDECAR
+    | WVR1_FLAG_HAS_DEFERRED
+    | WVR1_FLAG_HAS_FEC;
+
+// WVR1 immutable core tags (0x01..=0x0F, strictly ascending)
+pub const TAG_RELEASE_IDENTITY: u8 = 0x01;
+pub const TAG_CREDITS: u8 = 0x02;
+pub const TAG_SPIRAL_MODULATION: u8 = 0x03;
+pub const TAG_TONE_FIELD: u8 = 0x04;
+pub const TAG_SEEK_AND_WAVEFORM: u8 = 0x05;
+pub const TAG_ENCRYPTION_PARAMS: u8 = 0x06;
+pub const TAG_PRESS_ATTESTATION: u8 = 0x07;
+
+// WVR1 post-press mutable trailer tags (0x10..=0x1F, strictly ascending)
+pub const TAG_SIDECAR_POINTER: u8 = 0x10;
+pub const TAG_REGISTRAR_DEFERRED: u8 = 0x11;
+pub const TAG_LOCAL_CACHE_BINDING: u8 = 0x12;
+
+/// Self-bootstrapping 2-2-2 RGB-LSB coding (6 bits per pixel) used on lead-in,
+/// silent-groove, and run-out trailer bands.
 pub const METADATA_BITS_PER_PIXEL: u32 = 6;
-
-/// The number of distinct 6-bit symbols per pixel, `2^METADATA_BITS_PER_PIXEL`.
 pub const METADATA_LEVELS: u32 = 1 << METADATA_BITS_PER_PIXEL;
 
-/// Recovers the 6-bit metadata symbol (`0..64`) from an RGB pixel's bottom
-/// two bits per channel.
 #[inline]
 pub fn metadata_level_from_rgb(r: u8, g: u8, b: u8) -> u32 {
     (u32::from(r & 3) << 4) | (u32::from(g & 3) << 2) | u32::from(b & 3)
 }
 
-/// Fixed by the BRD1 v2 format: a release commitment is always SHA-256, and a
-/// signature is always Ed25519. The reference carries no algorithm selector.
-pub const SIGNED_RELEASE_REFERENCE_VERSION: u8 = 2;
+/// Cryptographic signature algorithm agility codes in `WVR1` attestations.
+pub const SIG_ALG_ED25519: u8 = 1;
+pub const SIG_ALG_ED25519_ML_DSA_65: u8 = 2;
+
+pub const SIGNED_RELEASE_REFERENCE_VERSION: u8 = 1;
 pub const SIGNED_RELEASE_REFERENCE_HASH_LENGTH: usize = 32;
 pub const SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH: usize = 64;
 pub const SIGNED_RELEASE_REFERENCE_MAX_KEY_ID_LENGTH: usize = u16::MAX as usize;
@@ -74,295 +98,47 @@ pub const CACHE_ENCRYPTION_SECRET_LENGTH: usize = 32;
 pub const CACHE_ENCRYPTION_RECORD_BINDING_HASH_LENGTH: usize = 32;
 pub const CACHE_ENCRYPTION_NONCE_LENGTH: usize = 24;
 pub const CACHE_ENCRYPTION_TAG_LENGTH: usize = 16;
-pub const CACHE_ENCRYPTION_ENVELOPE_MAGIC: &[u8; 4] = b"BCE1";
+pub const CACHE_ENCRYPTION_ENVELOPE_MAGIC: &[u8; 4] = b"WVC1";
 pub const CACHE_ENCRYPTION_ENVELOPE_VERSION: u8 = 1;
 pub const CACHE_ENCRYPTION_ENVELOPE_ALGORITHM_XCHACHA20POLY1305: u8 = 1;
-pub const CACHE_ENCRYPTION_INFO: &[u8] = b"bitneedle-cache-encryption-v1";
-pub const CACHE_ENCRYPTION_NONCE_INFO: &[u8] = b"bitneedle-cache-encryption-nonce-v1";
-pub const CACHE_ENCRYPTION_AAD_DOMAIN: &[u8] = b"bitneedle-cache-encryption-aad-v1";
-pub const CACHE_ENCRYPTION_NONCE_DOMAIN: &[u8] = b"bitneedle-cache-nonce-v1";
+pub const CACHE_ENCRYPTION_INFO: &[u8] = b"wavey-cache-encryption-v1";
+pub const CACHE_ENCRYPTION_NONCE_INFO: &[u8] = b"wavey-cache-encryption-nonce-v1";
+pub const CACHE_ENCRYPTION_AAD_DOMAIN: &[u8] = b"wavey-cache-encryption-aad-v1";
+pub const CACHE_ENCRYPTION_NONCE_DOMAIN: &[u8] = b"wavey-cache-nonce-v1";
 
 pub const RECORD_PROFILE_SINGLE45_CODE: u8 = 0;
 pub const RECORD_PROFILE_LP_CODE: u8 = 1;
 pub const RECORD_PROFILE_TEN_CODE: u8 = 2;
-/// The 7" with the smaller of the two label sizes plants publish. Registered
-/// after the first three, so it takes the next code rather than a place in
-/// the historical order.
-pub const RECORD_PROFILE_SINGLE45_VINTAGE_CODE: u8 = 3;
 pub const RECORD_PROFILE_SINGLE45: &str = "single45";
-pub const RECORD_PROFILE_SINGLE45_VINTAGE: &str = "single45vintage";
 pub const RECORD_PROFILE_LP: &str = "lp";
 pub const RECORD_PROFILE_TEN: &str = "ten";
 
 pub const RELEASE_ID_LENGTH: usize = 16;
+pub const ISRC_LENGTH: usize = 12;
+pub const ISWC_LENGTH: usize = 11;
 
-pub const SEGMENT_DESCRIPTOR_CRC32: u8 = 1;
-pub const SEGMENT_STREAM_BYTE_LENGTH: u8 = 2;
-pub const SEGMENT_RECORD_PROFILE: u8 = 4;
-pub const SEGMENT_TITLE: u8 = 5;
-pub const SEGMENT_ARTIST: u8 = 6;
-pub const SEGMENT_PAYLOAD_ENCODING: u8 = 7;
-pub const SEGMENT_RELEASE_ID: u8 = 8;
-pub const SEGMENT_CATALOG_NUMBER: u8 = 9;
-pub const SEGMENT_LABEL: u8 = 10;
-pub const SEGMENT_ARTWORK_CREDIT: u8 = 11;
-pub const SEGMENT_CANONICAL_URL: u8 = 13;
-pub const SEGMENT_CREATED_AT: u8 = 14;
-pub const SEGMENT_SIGNED_RELEASE_REFERENCE: u8 = 16;
-pub const SEGMENT_BSC_POINTER: u8 = 21;
-pub const SEGMENT_TONED_CARRIER_MAP: u8 = 22;
-pub const SEGMENT_CACHE_ENCRYPTION: u8 = 23;
-pub const SEGMENT_COPYRIGHT_YEAR: u8 = 24;
-pub const SEGMENT_COPYRIGHT_HOLDER: u8 = 25;
-/// The deferred group: the only fields a pressed record may gain later.
-///
-/// A pressed record is immutable, and the release commitment covers every
-/// statement that it makes about itself. These three fields are the exception,
-/// because each one arrives after the press. A chain anchor needs a commitment
-/// to anchor, and registrars issue ISRCs and barcodes on their own schedule.
-/// Each of these fields carries a signature. A writer that writes one of them
-/// must write [`SEGMENT_DEFERRED_ATTESTATION`], so a deferred field is null or
-/// signed.
-pub const SEGMENT_CHAIN_ANCHOR: u8 = 26;
-/// ISRCs, one per recording rather than per record: a count, then
-/// `(track index u16be, 12 ASCII characters)` pairs in ascending index
-/// order. Pairs because registrars assign codes a track at a time.
-pub const SEGMENT_ISRC: u8 = 27;
-/// The release barcode: 12, 13 or 14 ASCII digits (UPC-A, EAN-13, GTIN-14)
-/// with a valid mod-10 check digit.
-pub const SEGMENT_UPC: u8 = 28;
-/// The signature over the deferred group, in the same envelope shape as
-/// [`SEGMENT_SIGNED_RELEASE_REFERENCE`], over
-/// [`deferred_identity_bytes`].
-pub const SEGMENT_DEFERRED_ATTESTATION: u8 = 29;
-
-/// v3 only: the groove geometry family. Payload is
-/// `family_code (u8) || depth_bits (u64be) || seed (u64be)` — 17 bytes for
-/// vari-pitch. Archimedean records never write this segment.
-pub const SEGMENT_SPIRAL_GEOMETRY: u8 = 30;
-
-/// Signatures beyond the first, so a release can be attested by more than
-/// one party.
-///
-/// The artist, yl.vin, or both may sign a pressing. Each party signs the same
-/// release commitment independently, so this segment is a list of signatures.
-/// The party that resolves a key ID decides the owner of that signature. The
-/// order of the list carries no meaning.
-///
-/// This segment is separate from [`SEGMENT_SIGNED_RELEASE_REFERENCE`], because
-/// a repeat of that segment reads as a duplicate to a reader already in the
-/// field. A reader skips this unknown segment instead.
-pub const SEGMENT_ADDITIONAL_SIGNATURES: u8 = 31;
-
-// Segment 32 is retired (historical `toned-v2` polar wheel map; replaced by
-// segment 42 `SEGMENT_TONE_FIELD_MAP`).
-
-/// The silent groove: the groove between where the programme stopped and the
-/// descriptor's inner band, and what may be written into it.
-///
-/// The prefix already carries `cut_inner_radius` and the feed of the silent groove
-/// which is what a reader needs to walk the band. This segment adds the claim:
-/// whether the band holds bytes, the owner of those bytes, and the room that a
-/// writer has in an empty band.
-///
-/// This segment is a declaration. The bytes live in the groove, and this
-/// segment gives their location and their owner. A record whose programme runs
-/// to the label has no silent groove and it writes no segment.
-///
-/// Payload: `outer(u16be) || inner(u16be) || pixel_capacity(u32be) ||
-/// encoding(u8) || byte_capacity(u32be)`, 13 bytes, and a claimed band adds
-/// `claim(4) || claimed_byte_length(u32be)` for 21. Sized rather than
-/// versioned, as [`SEGMENT_SPIRAL_GEOMETRY`] is: a longer payload from a
-/// later writer decodes to what these mean.
-pub const SEGMENT_SILENT_GROOVE_EXTENT: u8 = 33;
-
-/// Which way round the programme's groove is cut.
-///
-/// The cutter of a lathe holds its position, the record turns under it, and
-/// the spiral that leaves the head therefore winds against the turn. Every
-/// record written before this segment was traced clockwise from twelve o'clock,
-/// which mirrors a disc cut on a lathe that turns clockwise. That tracing is
-/// self-consistent, because the same tracer reads it back. It gives the
-/// opposite hand to a disc cut under a physical cutter.
-///
-/// Payload: one byte, `0` for counter-clockwise and `1` for clockwise. An
-/// absent segment means clockwise, so every pressed record decodes as it did
-/// and keeps its bytes in place. A writer writes this segment for a cut in the
-/// other hand.
-pub const SEGMENT_GROOVE_HANDEDNESS: u8 = 34;
-
-/// Which revision of the lead-out geometry the record was cut under.
-///
-/// The geometry of the run-out and its lock groove follows from the profile and
-/// from `cut_inner_radius`, which the prefix carries. A decoder therefore
-/// derives the band. The wire holds no flag for it, and both sides compute one
-/// answer.
-///
-/// Derivation makes the constants part of the format. Those constants are the
-/// gap ladder, the taper, and the clearance that the lock groove sits at. A
-/// change to any of them stops every record already cut from reading back, and
-/// the record itself names no constants. This segment names the revision. It is
-/// one byte, and a decoder that meets an unknown revision refuses the record
-/// rather than tracing the wrong band and returning plausible bytes.
-///
-/// This segment also names the tone that the band is cut in. The trailer
-/// carries the tail of the stream in that tone rather than in the grey ladder,
-/// and no other segment carries that colour. The wheel gives the reading of the
-/// picture under the programme, and this tone gives the reading under the
-/// trailer.
-///
-/// It is written at the front of the body, before any field a writer chooses
-/// the length of, so a reader that has to walk the trailer finds it in the
-/// lead-in. See [`run_out_tone_from_partial_stream`].
-///
-/// Payload: `revision(u8)`, or `revision(u8) || tone(3)` where the trailer was
-/// cut in one of its own. Sized rather than versioned, as
-/// [`SEGMENT_SILENT_GROOVE_EXTENT`] is. Absent means
-/// [`LEAD_OUT_GEOMETRY_REVISION_DRAFT04`], so a record written before this
-/// existed decodes as what it is.
-pub const SEGMENT_LEAD_OUT_GEOMETRY: u8 = 35;
-
-/// Nominal playback speed in hundredths of a revolution per minute (`u16be`),
-/// decoupling playback speed from physical disc diameter (e.g. `3333` for
-/// 33⅓ RPM, `4500` for 45 RPM, `7800` for 78 RPM, `1667` for 16⅔ RPM).
-pub const SEGMENT_PLAYBACK_RPM: u8 = 36;
-
-/// Multi-side and multi-disc topology: `disc_number(u8) || disc_count(u8) ||
-/// side_len(u8) || side_utf8 || [set_id(16)]`. Links Side A/B, 2×LP C/D, and
-/// box sets directly on the wire.
-pub const SEGMENT_SIDE_TOPOLOGY: u8 = 37;
-
-/// Physical centre-hole configuration independent of disc profile:
-/// `0` = small spindle (7.24/7.5 mm), `1` = large dink (38.1 mm),
-/// `2` = push-out knockout (35.1 mm inside 38.1 mm), `3` = unpunched / solid.
-pub const SEGMENT_CENTRE_HOLE: u8 = 38;
-
-/// Run-out / lacquer / stamper matrix etching text (UTF-8, 1..=256 bytes).
-pub const SEGMENT_MATRIX_NUMBER: u8 = 39;
-
-/// Composition (`©`) copyright line: `year(u16be) || holder_utf8` (1..=1024 B),
-/// complementing the phonographic (`℗`) copyright segments 24 and 25.
-pub const SEGMENT_COMPOSITION_COPYRIGHT: u8 = 40;
-
-/// Per-track artist and credit attribution for compilations, splits, and
-/// featured artists: `count(u16be) || (track_index(u16be), artist_len(u16be),
-/// artist_utf8, credits_len(u16be), credits_utf8)*`.
-pub const SEGMENT_TRACK_CREDITS: u8 = 41;
-
-/// Continuous background tone field for `toned-v3` (payload encoding code 3).
-/// Carries an `N × N` (`1..=64`) RGB background grid, `bits_per_pixel`,
-/// causal blue-noise feedback gain, gap lightness, and track-gap byte offsets.
-pub const SEGMENT_TONE_FIELD_MAP: u8 = 42;
-
-/// The draft-04 trailer: a single Archimedean spiral of two turns from the
-/// cut inner radius to the payload inner radius, and no locked groove.
-///
-/// This build cuts and traces the later revisions. This constant exists because
-/// an absent segment means this revision, and a record that means it is refused
-/// by name rather than by a CRC failure further on. draft-05 also changed the
-/// pixel encoding of the descriptor band, so a record of this vintage fails at
-/// the BRD1 magic, ahead of segment parsing.
-pub const LEAD_OUT_GEOMETRY_REVISION_DRAFT04: u8 = 0;
-
-/// The first lead-out geometry: a fine silent groove at the lathe's feed, a run-out
-/// of one to four rings opening outward by [`record_core::RUN_OUT_TAPER`],
-/// and a lock groove closing on itself.
-///
-/// The silent groove took the space that the four rings left. On a side that carried
-/// one track, that space was most of the annulus: forty turns at a millimetre
-/// apart, drawn across the artwork. [`LEAD_OUT_GEOMETRY_REVISION_FILLED`] gives
-/// that space to the run-out instead.
-pub const LEAD_OUT_GEOMETRY_REVISION_ORIGINAL: u8 = 1;
-
-/// The filled run-out: a silent groove header of at most
-/// [`record_core::SILENT_GROOVE_MAX_TURNS`] turns, and a run-out of as many rings as
-/// the room the cut left will hold.
-///
-/// This revision keeps the same three bands in the same order, and it keeps the
-/// lock groove at its radius. It moves the spare room from the silent groove to the
-/// run-out. The rings open out of the lock by [`record_core::RUN_OUT_TAPER`]
-/// until they reach the coarse feed of the lathe
-/// ([`record_core::RUN_OUT_TURN_SEPARATION_PX`]). Above that point they run
-/// parallel up to the header. A side that stops a third of the way down
-/// therefore carries a dozen widely spaced rings, against four before.
-///
-/// A record cut under [`LEAD_OUT_GEOMETRY_REVISION_ORIGINAL`] holds its run-out
-/// at other radii. Its descriptor reads back while the stream fits the lead-in,
-/// which is the ordinary case, and its groove and programme hold their bytes. A
-/// reader must treat the band that this build traces there as another band, and
-/// not as the run-out of that record.
-pub const LEAD_OUT_GEOMETRY_REVISION_FILLED: u8 = 2;
-
-/// The merged lock: the run-out's descent ends above the lock radius, and the
-/// locked groove closes the ring.
-///
-/// Revision 2 ran the descent to the lock radius. The last arc of that descent
-/// drew a row of pixels beside the lock circle. The two rows touch, and they
-/// read as one groove two pixels wide.
-///
-/// This revision ends the travel at [`record_core::LOCK_MERGE_PX`] above the
-/// lock radius. The locked groove starts at the angle the descent reached, so
-/// the traversal stays continuous. Every groove in the band is one pixel wide.
-///
-/// The run-out holds fewer pixels than it holds at revision 2. The trailer
-/// carrier holds 781 bytes at the narrowest legal cut of the `lp` profile,
-/// which keeps the guarantee of 512 bytes on every registered profile.
-///
-/// A record cut under [`LEAD_OUT_GEOMETRY_REVISION_FILLED`] holds its run-out
-/// pixels in another order. Its descriptor reads back while the stream fits the
-/// lead-in, which is the ordinary case, and its groove and programme hold their
-/// bytes. A reader must treat the band that this build traces there as another
-/// band, and not as the run-out of that record.
-pub const LEAD_OUT_GEOMETRY_REVISION_MERGED: u8 = record_core::LEAD_OUT_REVISION_MERGED;
-
-/// The pressed dead wax: the locked groove at the finishing-groove radius of
-/// IEC 60098 (106.4 mm across on a 12" or a 10", 97.4 mm on a 7"), bare land
-/// from the lock to the label, and a run-out of at least one turn at one
-/// constant pitch of 3.2 to 6.4 mm. The programme stays outside the minimum
-/// inside diameter of recording.
-///
-/// The bands are the same three, in the same order, and the silent groove is
-/// cut as at revision 3. The lock moves out, the run-out turns are evenly
-/// spaced, and the programme floor moves out. A reader traces the bands of a
-/// record at the revision that the record names, so a revision 3 record still
-/// reads its trailer and its programme.
+/// Frozen IEC 60098 pressed dead-wax lead-out geometry revision (`4`).
 pub const LEAD_OUT_GEOMETRY_REVISION_PRESSED: u8 = record_core::LEAD_OUT_REVISION_PRESSED;
-
-/// The revision this build cuts. It reads this revision and the earlier ones.
 pub const LEAD_OUT_GEOMETRY_REVISION: u8 = record_core::LEAD_OUT_REVISION;
 
-/// The silent groove is an empty groove. A writer and its reader agree on the content
-/// of that groove between them.
 pub const SILENT_GROOVE_ENCODING_UNPAINTED: u8 = 0;
-/// One nibble per pixel as a grey step, the way the descriptor's own bands
-/// are painted ([`METADATA_GRAYSCALE_BASE`]).
 pub const SILENT_GROOVE_ENCODING_GRAYSCALE_NIBBLE: u8 = 1;
-/// The carrier's own encoding: an iso-luma palette around the groove tone,
-/// at the clock's bits per pixel. A band written this way is the record's
-/// colour and carries several times what the grey encoding does.
 pub const SILENT_GROOVE_ENCODING_TONED: u8 = 2;
-
-/// The band is free, and a writer may use its whole capacity.
 pub const SILENT_GROOVE_CLAIM_FREE: Option<[u8; 4]> = None;
 
-pub const ISRC_LENGTH: usize = 12;
-
 pub const PAYLOAD_ENCODING_RGB: &str = "rgb";
-pub const PAYLOAD_ENCODING_TONED_V1: &str = "toned-v1";
-pub const PAYLOAD_ENCODING_RGB_CODE: u8 = 0;
-pub const PAYLOAD_ENCODING_TONED_V1_CODE: u8 = 1;
-// Code 2 is retired (historical `toned-v2` tone clock).
 pub const PAYLOAD_ENCODING_TONED_V3: &str = "toned-v3";
-pub const PAYLOAD_ENCODING_TONED_V3_CODE: u8 = 3;
+pub const PAYLOAD_ENCODING_RGB_CODE: u8 = 0;
+pub const PAYLOAD_ENCODING_TONED_V3_CODE: u8 = 1;
+
 pub const TONE_FIELD_MAP_VERSION: u8 = 1;
 const TONE_FIELD_FLAG_RAW_8BIT: u8 = 0x01;
-
-pub const TONED_CARRIER_MAP_VERSION: u8 = 1;
-pub const TONED_ORDERING_BASE_PROXIMITY: u8 = 0;
-pub const TONED_ORDERING_CHROMA_PROXIMITY: u8 = 1;
 pub const TONED_MIN_BITS_PER_PIXEL: u8 = 1;
 pub const TONED_MAX_BITS_PER_PIXEL: u8 = 24;
-pub const TONED_MAX_SPAN_COUNT: usize = u16::MAX as usize;
+
+// ---------------------------------------------------------------------------
+// Local Cache Binding (`WVC1`)
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CacheEncryptionAlgorithm {
@@ -444,12 +220,6 @@ impl CacheEncryptionDescriptor {
                 self.version
             );
         }
-        match self.algorithm {
-            CacheEncryptionAlgorithm::XChaCha20Poly1305 => {}
-        }
-        match self.key_derivation {
-            CacheKeyDerivation::HkdfSha256 => {}
-        }
         if self.secret.len() != CACHE_ENCRYPTION_SECRET_LENGTH {
             bail!(
                 "cache encryption secret must be exactly {} bytes",
@@ -517,20 +287,18 @@ impl CacheEncryptionEnvelope {
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         if bytes.len() < Self::HEADER_LENGTH + CACHE_ENCRYPTION_TAG_LENGTH {
-            bail!("invalid BCE1 envelope: truncated header or ciphertext");
+            bail!("invalid WVC1 envelope: truncated header or ciphertext");
         }
         if bytes.get(0..4) != Some(CACHE_ENCRYPTION_ENVELOPE_MAGIC.as_slice()) {
-            bail!("invalid BCE1 envelope: magic mismatch");
+            bail!("invalid WVC1 envelope: magic mismatch");
         }
-
         let version = bytes[4];
         if version != CACHE_ENCRYPTION_ENVELOPE_VERSION {
-            bail!("unsupported BCE1 envelope version {version}");
+            bail!("unsupported WVC1 envelope version {version}");
         }
-
         let algorithm = bytes[5];
         if algorithm != CACHE_ENCRYPTION_ENVELOPE_ALGORITHM_XCHACHA20POLY1305 {
-            bail!("unsupported BCE1 envelope algorithm {algorithm}");
+            bail!("unsupported WVC1 envelope algorithm {algorithm}");
         }
 
         let flags = u16::from_be_bytes(bytes[6..8].try_into().expect("slice length"));
@@ -542,14 +310,14 @@ impl CacheEncryptionEnvelope {
         let ciphertext = bytes[84..].to_vec();
 
         if plaintext_length == 0 {
-            bail!("invalid BCE1 envelope: empty plaintext length");
+            bail!("invalid WVC1 envelope: empty plaintext length");
         }
         let expected_ciphertext_len = usize::try_from(plaintext_length)
             .ok()
             .and_then(|len| len.checked_add(CACHE_ENCRYPTION_TAG_LENGTH))
-            .context("invalid BCE1 envelope: plaintext length overflows usize")?;
+            .context("invalid WVC1 envelope: plaintext length overflows usize")?;
         if ciphertext.len() != expected_ciphertext_len {
-            bail!("invalid BCE1 envelope: ciphertext length mismatch");
+            bail!("invalid WVC1 envelope: ciphertext length mismatch");
         }
 
         Ok(Self {
@@ -567,20 +335,20 @@ impl CacheEncryptionEnvelope {
 
     pub fn encode(&self) -> Result<Vec<u8>> {
         if self.version != CACHE_ENCRYPTION_ENVELOPE_VERSION {
-            bail!("unsupported BCE1 envelope version {}", self.version);
+            bail!("unsupported WVC1 envelope version {}", self.version);
         }
         if self.algorithm != CACHE_ENCRYPTION_ENVELOPE_ALGORITHM_XCHACHA20POLY1305 {
-            bail!("unsupported BCE1 envelope algorithm {}", self.algorithm);
+            bail!("unsupported WVC1 envelope algorithm {}", self.algorithm);
         }
         if self.plaintext_length == 0 {
-            bail!("invalid BCE1 envelope: empty plaintext length");
+            bail!("invalid WVC1 envelope: empty plaintext length");
         }
         let expected_ciphertext_len = usize::try_from(self.plaintext_length)
             .ok()
             .and_then(|len| len.checked_add(CACHE_ENCRYPTION_TAG_LENGTH))
-            .context("invalid BCE1 envelope: plaintext length overflows usize")?;
+            .context("invalid WVC1 envelope: plaintext length overflows usize")?;
         if self.ciphertext.len() != expected_ciphertext_len {
-            bail!("invalid BCE1 envelope: ciphertext length mismatch");
+            bail!("invalid WVC1 envelope: ciphertext length mismatch");
         }
 
         let mut out = Vec::with_capacity(Self::HEADER_LENGTH + self.ciphertext.len());
@@ -598,565 +366,53 @@ impl CacheEncryptionEnvelope {
     }
 }
 
-fn push_u8(out: &mut Vec<u8>, value: u8) {
-    out.push(value);
-}
-
-fn push_u16(out: &mut Vec<u8>, value: u16) {
-    out.extend_from_slice(&value.to_be_bytes());
-}
-
-fn push_u32(out: &mut Vec<u8>, value: u32) {
-    out.extend_from_slice(&value.to_be_bytes());
-}
-
-fn push_u64(out: &mut Vec<u8>, value: u64) {
-    out.extend_from_slice(&value.to_be_bytes());
-}
-
-#[allow(dead_code)]
-fn push_len_prefixed_bytes(out: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
-    out.push(tag);
-    push_u32(out, u32::try_from(bytes.len()).unwrap_or(u32::MAX));
-    out.extend_from_slice(bytes);
-}
-
-fn push_len_prefixed_string(out: &mut Vec<u8>, tag: u8, value: Option<&str>) {
-    out.push(tag);
-    match value {
-        Some(value) => {
-            let bytes = value.as_bytes();
-            push_u32(out, u32::try_from(bytes.len()).unwrap_or(u32::MAX));
-            out.extend_from_slice(bytes);
-        }
-        None => push_u32(out, 0),
-    }
-}
-
-fn push_len_prefixed_u8_slice<const N: usize>(out: &mut Vec<u8>, tag: u8, value: Option<&[u8; N]>) {
-    out.push(tag);
-    match value {
-        Some(value) => {
-            push_u32(out, N as u32);
-            out.extend_from_slice(value);
-        }
-        None => push_u32(out, 0),
-    }
-}
-
-fn cache_encryption_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"bitneedle.record-descriptor.cache-identity.v1");
-    push_u8(&mut out, descriptor.version);
-    push_u8(&mut out, u8::from(descriptor.checksum_protected));
-    push_u64(&mut out, descriptor.b_value_bits);
-    push_len_prefixed_string(&mut out, 1, Some(&descriptor.record_profile));
-    push_u64(&mut out, descriptor.stream_byte_length as u64);
-    push_len_prefixed_string(&mut out, 2, Some(&descriptor.payload_encoding));
-    push_len_prefixed_string(&mut out, 3, descriptor.title.as_deref());
-    push_len_prefixed_string(&mut out, 4, descriptor.artist.as_deref());
-    push_len_prefixed_u8_slice(&mut out, 5, descriptor.release_id.as_ref());
-    push_len_prefixed_string(&mut out, 6, descriptor.catalog_number.as_deref());
-    push_len_prefixed_string(&mut out, 7, descriptor.label.as_deref());
-    push_len_prefixed_string(&mut out, 8, descriptor.artwork_credit.as_deref());
-    push_len_prefixed_string(&mut out, 9, descriptor.canonical_url.as_deref());
-    out.push(10);
-    match descriptor.created_at {
-        Some(value) => {
-            push_u32(&mut out, 8);
-            push_u64(&mut out, value);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    out.push(12);
-    match descriptor.bsc_pointer.as_ref() {
-        Some(pointer) => {
-            push_u32(
-                &mut out,
-                u32::try_from(pointer.len()).context("BSC pointer exceeds u32")?,
-            );
-            out.extend_from_slice(pointer);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    out.push(13);
-    push_u32(
-        &mut out,
-        u32::try_from(descriptor.tone_spans.len()).context("tone span count exceeds u32")?,
+pub fn encode_cache_encryption_descriptor(
+    cache_encryption: &CacheEncryptionDescriptor,
+) -> Result<Vec<u8>> {
+    cache_encryption.validate()?;
+    let mut out = Vec::with_capacity(4 + CACHE_ENCRYPTION_SECRET_LENGTH);
+    out.push(cache_encryption.version);
+    out.push(cache_encryption.algorithm.wire_code());
+    out.push(cache_encryption.key_derivation.wire_code());
+    out.push(
+        u8::try_from(cache_encryption.secret.len())
+            .context("cache encryption secret exceeds u8")?,
     );
-    for span in &descriptor.tone_spans {
-        push_u32(
-            &mut out,
-            u32::try_from(span.byte_length).context("tone span byte length exceeds u32")?,
-        );
-        out.extend_from_slice(&span.base);
-        push_u8(&mut out, span.luma_tolerance);
-        push_u8(&mut out, span.bits_per_pixel);
-        push_u8(&mut out, span.ordering.wire_code());
-    }
-    out.push(14);
-    match descriptor.copyright_year {
-        Some(value) => {
-            push_u32(&mut out, 2);
-            push_u16(&mut out, value);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    push_len_prefixed_string(&mut out, 15, descriptor.copyright_holder.as_deref());
-    push_spiral_family_identity(&mut out, 16, &descriptor.spiral_family);
-    push_tone_field_identity(&mut out, 18, descriptor.tone_field.as_ref())?;
+    out.extend_from_slice(cache_encryption.secret());
     Ok(out)
 }
 
-pub fn decode_additional_signatures(payload: &[u8]) -> Result<Vec<SignedReleaseReference>> {
-    if payload.len() < 2 {
-        bail!("additional signatures segment is truncated");
+pub fn decode_cache_encryption_descriptor(bytes: &[u8]) -> Result<CacheEncryptionDescriptor> {
+    if bytes.len() < 4 {
+        bail!("cache encryption descriptor is truncated");
     }
-    let count = u16::from_be_bytes(payload[..2].try_into().expect("slice length")) as usize;
-    if count == 0 {
-        bail!("additional signatures segment must not be empty");
+    let version = bytes[0];
+    let algorithm = CacheEncryptionAlgorithm::from_wire_code(bytes[1])?;
+    let key_derivation = CacheKeyDerivation::from_wire_code(bytes[2])?;
+    let secret_len = usize::from(bytes[3]);
+    let secret = bytes[4..].to_vec();
+    if secret_len != secret.len() {
+        bail!("cache encryption secret length mismatch");
     }
-    let mut references = Vec::with_capacity(count);
-    let mut offset = 2usize;
-    for _ in 0..count {
-        if offset + 2 > payload.len() {
-            bail!("additional signature is truncated");
-        }
-        let length = u16::from_be_bytes(
-            payload[offset..offset + 2]
-                .try_into()
-                .expect("slice length"),
-        ) as usize;
-        offset += 2;
-        let end = offset
-            .checked_add(length)
-            .context("additional signature length overflow")?;
-        if end > payload.len() {
-            bail!("additional signature is truncated");
-        }
-        references.push(decode_signed_release_reference(&payload[offset..end])?);
-        offset = end;
-    }
-    if offset != payload.len() {
-        bail!("additional signatures segment has trailing bytes");
-    }
-    Ok(references)
-}
-
-/// One key signs once. A second signature from the same key over the same
-/// commitment adds no information, and this check refuses it.
-pub fn validate_signature_set(descriptor: &RecordDescriptor) -> Result<()> {
-    if descriptor.additional_signatures.is_empty() {
-        return Ok(());
-    }
-    let Some(primary) = descriptor.signed_release_reference.as_ref() else {
-        bail!("additional signatures without a signed release reference to join");
+    let descriptor = CacheEncryptionDescriptor {
+        version,
+        algorithm,
+        key_derivation,
+        secret,
     };
-    let mut seen = vec![primary.key_id.as_slice()];
-    for reference in &descriptor.additional_signatures {
-        if reference.release_commitment_sha256 != primary.release_commitment_sha256 {
-            bail!("every signature on a release must be over the same commitment");
-        }
-        if seen.contains(&reference.key_id.as_slice()) {
-            bail!("the same key has signed this release twice");
-        }
-        seen.push(reference.key_id.as_slice());
-    }
-    Ok(())
+    descriptor.validate()?;
+    Ok(descriptor)
 }
 
-/// An ISRC in canonical form: uppercase, unhyphenated, 12 characters —
-/// 2 alpha country, 3 alphanumeric registrant, 2 digit year, 5 digit
-/// designation.
-pub fn normalize_isrc(value: &str) -> Result<String> {
-    let code: String = value
-        .chars()
-        .filter(|character| !matches!(character, '-' | ' '))
-        .collect::<String>()
-        .to_ascii_uppercase();
-    if code.len() != ISRC_LENGTH {
-        bail!("ISRC must be {ISRC_LENGTH} characters, got {}", code.len());
-    }
-    let bytes = code.as_bytes();
-    if !bytes[..2].iter().all(u8::is_ascii_alphabetic) {
-        bail!("ISRC country code must be two letters");
-    }
-    if !bytes[2..5].iter().all(u8::is_ascii_alphanumeric) {
-        bail!("ISRC registrant code must be three letters or digits");
-    }
-    if !bytes[5..].iter().all(u8::is_ascii_digit) {
-        bail!("ISRC year and designation must be seven digits");
-    }
-    Ok(code)
-}
-
-/// A barcode as issued: 12, 13 or 14 digits with a valid mod-10 check digit.
-pub fn normalize_upc(value: &str) -> Result<String> {
-    let digits: String = value.chars().filter(|c| !matches!(c, '-' | ' ')).collect();
-    if !matches!(digits.len(), 12 | 13 | 14) {
-        bail!(
-            "barcode must be 12, 13 or 14 digits (UPC-A, EAN-13, GTIN-14), got {}",
-            digits.len()
-        );
-    }
-    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        bail!("barcode must be digits only");
-    }
-    // Mod 10: weight 3 and 1 alternating from the right, excluding the
-    // check digit itself.
-    let bytes = digits.as_bytes();
-    let check = (bytes[bytes.len() - 1] - b'0') as u32;
-    let sum: u32 = bytes[..bytes.len() - 1]
-        .iter()
-        .rev()
-        .enumerate()
-        .map(|(index, byte)| {
-            let digit = (byte - b'0') as u32;
-            if index % 2 == 0 {
-                digit * 3
-            } else {
-                digit
-            }
-        })
-        .sum();
-    if (10 - (sum % 10)) % 10 != check {
-        bail!("barcode check digit is wrong");
-    }
-    Ok(digits)
-}
-
-pub fn encode_isrc_segment(isrcs: &[TrackIsrc]) -> Result<Vec<u8>> {
-    let mut sorted = isrcs.to_vec();
-    sorted.sort_by_key(|entry| entry.track_index);
-    if sorted
-        .windows(2)
-        .any(|pair| pair[0].track_index == pair[1].track_index)
-    {
-        bail!("two ISRCs claim the same track");
-    }
-    let mut out = Vec::with_capacity(2 + sorted.len() * (2 + ISRC_LENGTH));
-    out.extend_from_slice(
-        &u16::try_from(sorted.len())
-            .context("ISRC count exceeds u16")?
-            .to_be_bytes(),
-    );
-    for entry in &sorted {
-        out.extend_from_slice(&entry.track_index.to_be_bytes());
-        out.extend_from_slice(normalize_isrc(&entry.code)?.as_bytes());
-    }
-    Ok(out)
-}
-
-pub fn decode_isrc_segment(payload: &[u8]) -> Result<Vec<TrackIsrc>> {
-    if payload.len() < 2 {
-        bail!("ISRC segment is truncated");
-    }
-    let count = u16::from_be_bytes(payload[..2].try_into().expect("slice length")) as usize;
-    let expected = 2 + count * (2 + ISRC_LENGTH);
-    if payload.len() != expected {
-        bail!(
-            "ISRC segment declares {count} codes but is {} bytes",
-            payload.len()
-        );
-    }
-    let mut entries = Vec::with_capacity(count);
-    let mut previous: Option<u16> = None;
-    for index in 0..count {
-        let at = 2 + index * (2 + ISRC_LENGTH);
-        let track_index = u16::from_be_bytes(payload[at..at + 2].try_into().expect("slice length"));
-        if let Some(previous) = previous {
-            if track_index <= previous {
-                bail!("ISRCs must be in ascending track order without repeats");
-            }
-        }
-        previous = Some(track_index);
-        let code = std::str::from_utf8(&payload[at + 2..at + 2 + ISRC_LENGTH])
-            .context("ISRC is not valid UTF-8")?;
-        entries.push(TrackIsrc {
-            track_index,
-            code: normalize_isrc(code)?,
-        });
-    }
-    Ok(entries)
-}
-
-/// The signed shape of the deferred group.
-///
-/// Bound to [`descriptor_commitment`] rather than to the press signature, so
-/// a barcode cannot be lifted off one record onto another, and so a record
-/// that was never signed at press can still carry a signed barcode.
-pub fn deferred_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"bitneedle.record-descriptor.deferred.v1");
-    out.extend_from_slice(&descriptor_commitment(descriptor)?);
-    out.push(1);
-    match descriptor.chain_anchor.as_ref() {
-        Some(anchor) => {
-            push_u32(
-                &mut out,
-                u32::try_from(anchor.len()).context("chain anchor exceeds u32")?,
-            );
-            out.extend_from_slice(anchor);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    out.push(2);
-    let isrcs = encode_isrc_segment(&descriptor.isrcs)?;
-    push_u32(
-        &mut out,
-        u32::try_from(isrcs.len()).context("ISRC block exceeds u32")?,
-    );
-    out.extend_from_slice(&isrcs);
-    push_len_prefixed_string(&mut out, 3, descriptor.upc.as_deref());
-    Ok(out)
-}
-
-/// SHA-256 of [`deferred_identity_bytes`]: what the deferred attestation
-/// signs.
-pub fn deferred_commitment(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
-    Ok(Sha256::digest(deferred_identity_bytes(descriptor)?).into())
-}
-
-/// The rule that makes a deferred field null or signed and nothing between.
-pub fn validate_deferred_group(descriptor: &RecordDescriptor) -> Result<()> {
-    let present = descriptor.chain_anchor.is_some()
-        || !descriptor.isrcs.is_empty()
-        || descriptor.upc.is_some();
-    match (present, descriptor.deferred_attestation.as_ref()) {
-        (true, None) => bail!(
-            "a record carrying a chain anchor, an ISRC or a barcode must carry \
-             the deferred attestation that signs them"
-        ),
-        (false, Some(_)) => bail!("deferred attestation with nothing deferred to sign"),
-        _ => Ok(()),
-    }
-}
-
-/// Verifies that a record's deferred attestation binds to the exact
-/// [`deferred_commitment`] computed from its descriptor identity and deferred
-/// fields (chain anchor, ISRCs, barcode).
-pub fn verify_deferred_attestation_commitment(descriptor: &RecordDescriptor) -> Result<()> {
-    validate_deferred_group(descriptor)?;
-    if let Some(attestation) = descriptor.deferred_attestation.as_ref() {
-        let expected = deferred_commitment(descriptor)?;
-        if attestation.release_commitment_sha256 != expected {
-            bail!(
-                "deferred attestation commitment does not match descriptor's deferred fields"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// The signed shape of a descriptor: everything a pressed record says about
-/// itself, in a fixed order, length-prefixed.
-///
-/// A pressed record is immutable. The release commitment covers every field
-/// here, so a change to a title, a catalogue number, the carrier geometry or
-/// the toned palette gives a different release.
-///
-/// Two segments sit outside the commitment. The signed-release reference
-/// excludes itself, because it holds its own signature. The chain anchor
-/// arrives after the press, because a writer writes it once the release is
-/// pressed and anchored.
-pub fn signed_descriptor_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"bitneedle.record-descriptor.signed-identity.v1");
-    push_u8(&mut out, descriptor.version);
-    push_u8(&mut out, u8::from(descriptor.checksum_protected));
-    push_u64(&mut out, descriptor.b_value_bits);
-    push_len_prefixed_string(&mut out, 1, Some(&descriptor.record_profile));
-    push_u64(&mut out, descriptor.stream_byte_length as u64);
-    push_len_prefixed_string(&mut out, 2, Some(&descriptor.payload_encoding));
-    push_len_prefixed_string(&mut out, 3, descriptor.title.as_deref());
-    push_len_prefixed_string(&mut out, 4, descriptor.artist.as_deref());
-    push_len_prefixed_u8_slice(&mut out, 5, descriptor.release_id.as_ref());
-    push_len_prefixed_string(&mut out, 6, descriptor.catalog_number.as_deref());
-    push_len_prefixed_string(&mut out, 7, descriptor.label.as_deref());
-    push_len_prefixed_string(&mut out, 8, descriptor.artwork_credit.as_deref());
-    push_len_prefixed_string(&mut out, 9, descriptor.canonical_url.as_deref());
-    out.push(10);
-    match descriptor.created_at {
-        Some(value) => {
-            push_u32(&mut out, 8);
-            push_u64(&mut out, value);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    out.push(11);
-    match descriptor.bsc_pointer.as_ref() {
-        Some(pointer) => {
-            push_u32(
-                &mut out,
-                u32::try_from(pointer.len()).context("BSC pointer exceeds u32")?,
-            );
-            out.extend_from_slice(pointer);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    out.push(12);
-    push_u32(
-        &mut out,
-        u32::try_from(descriptor.tone_spans.len()).context("tone span count exceeds u32")?,
-    );
-    for span in &descriptor.tone_spans {
-        push_u32(
-            &mut out,
-            u32::try_from(span.byte_length).context("tone span byte length exceeds u32")?,
-        );
-        out.extend_from_slice(&span.base);
-        push_u8(&mut out, span.luma_tolerance);
-        push_u8(&mut out, span.bits_per_pixel);
-        push_u8(&mut out, span.ordering.wire_code());
-    }
-    out.push(13);
-    match descriptor.copyright_year {
-        Some(value) => {
-            push_u32(&mut out, 2);
-            push_u16(&mut out, value);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    push_len_prefixed_string(&mut out, 14, descriptor.copyright_holder.as_deref());
-    out.push(15);
-    match descriptor.cache_encryption.as_ref() {
-        Some(cache_encryption) => {
-            let encoded = encode_cache_encryption_descriptor(cache_encryption)?;
-            push_u32(
-                &mut out,
-                u32::try_from(encoded.len()).context("cache encryption exceeds u32")?,
-            );
-            out.extend_from_slice(&encoded);
-        }
-        None => push_u32(&mut out, 0),
-    }
-    push_spiral_family_identity(&mut out, 16, &descriptor.spiral_family);
-    push_tone_field_identity(&mut out, 18, descriptor.tone_field.as_ref())?;
-    Ok(out)
-}
-
-fn push_tone_field_identity(
-    out: &mut Vec<u8>,
-    tag: u8,
-    field: Option<&ToneFieldDescriptor>,
-) -> Result<()> {
-    if let Some(field) = field {
-        let encoded = encode_tone_field_map(field, None)?;
-        out.push(tag);
-        push_u32(
-            out,
-            u32::try_from(encoded.len()).context("tone field map exceeds u32")?,
-        );
-        out.extend_from_slice(&encoded);
-    }
-    Ok(())
-}
-
-/// Appends the groove geometry family to an identity preimage, for a cut
-/// outside the Archimedean family. An Archimedean descriptor appends nothing,
-/// so every v2 identity, and the signature or cache key derived from it, keeps
-/// the bytes that it had before spiral families existed.
-fn push_spiral_family_identity(out: &mut Vec<u8>, tag: u8, family: &SpiralFamily) {
-    if let SpiralFamily::VariPitch {
-        depth,
-        seed,
-        definition,
-        sheen,
-        placement,
-        fire,
-        tuning,
-    } = family
-    {
-        out.push(tag);
-        push_u32(out, 90);
-        push_u8(out, family.wire_code());
-        push_u64(out, depth.to_bits());
-        push_u64(out, *seed);
-        push_u64(out, definition.to_bits());
-        push_u64(out, sheen.to_bits());
-        push_u8(out, placement.wire_code());
-        push_u64(out, fire.to_bits());
-        push_u64(out, tuning.wave_one_cycles.to_bits());
-        push_u64(out, tuning.wave_two_cycles.to_bits());
-        push_u64(out, tuning.wave_balance.to_bits());
-        push_u64(out, tuning.dither_frequency.to_bits());
-        push_u64(out, tuning.aura_width.to_bits());
-        push_u64(out, tuning.fire_cycles.to_bits());
-    }
-}
-
-/// SHA-256 of [`signed_descriptor_identity_bytes`], for the release
-/// commitment to carry.
-pub fn descriptor_commitment(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
-    Ok(Sha256::digest(signed_descriptor_identity_bytes(descriptor)?).into())
-}
-
+/// Cache binding hash equals the immutable `WVR1` `descriptor_commitment`,
+/// bound with domain tag `"wavey.record.cache-binding.v1\0"`.
 pub fn cache_encryption_record_binding_hash(
     descriptor: &RecordDescriptor,
 ) -> Result<[u8; CACHE_ENCRYPTION_RECORD_BINDING_HASH_LENGTH]> {
-    let identity = cache_encryption_identity_bytes(descriptor)?;
-    Ok(Sha256::digest(identity).into())
-}
-
-pub fn derive_cache_encryption_key(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
-    let cache_encryption = descriptor
-        .cache_encryption
-        .as_ref()
-        .context("record descriptor is missing cache encryption descriptor")?;
-    cache_encryption.validate()?;
-
-    let salt = cache_encryption_record_binding_hash(descriptor)?;
-    Ok(hkdf_sha256_32(
-        &salt,
-        cache_encryption.secret(),
-        CACHE_ENCRYPTION_INFO,
-    ))
-}
-
-/// Subkey used only to derive the per-entry nonce, kept separate from the AEAD
-/// key itself (same salt/secret, distinct HKDF `info` label).
-pub fn derive_cache_nonce_key(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
-    let cache_encryption = descriptor
-        .cache_encryption
-        .as_ref()
-        .context("record descriptor is missing cache encryption descriptor")?;
-    cache_encryption.validate()?;
-
-    let salt = cache_encryption_record_binding_hash(descriptor)?;
-    Ok(hkdf_sha256_32(
-        &salt,
-        cache_encryption.secret(),
-        CACHE_ENCRYPTION_NONCE_INFO,
-    ))
-}
-
-/// Deterministic nonce: a PRF over the plaintext (hashed) and enough of the
-/// cache context to disambiguate entries, keyed by a subkey derived from the
-/// record's own cache-encryption secret. The same (record, plaintext, context)
-/// always produces the same nonce, so the same triple produces byte-identical
-/// ciphertext. The resulting BCE1 envelope therefore serves as a
-/// content-addressed cache key, and two independent writers converge on it. Two
-/// such writers are the press after issuance and the first decode by a player.
-/// Nonce reuse under a fixed key occurs for identical plaintext alone, which is
-/// the convergent-encryption property that this scheme intends. The plaintext
-/// is decoded audio, and a holder of the record image recovers it already.
-fn derive_cache_nonce(
-    nonce_key: &[u8; 32],
-    context: &CacheEncryptionContext,
-    plaintext: &[u8],
-) -> [u8; CACHE_ENCRYPTION_NONCE_LENGTH] {
-    let plaintext_hash: [u8; 32] = Sha256::digest(plaintext).into();
-    let mut input =
-        Vec::with_capacity(CACHE_ENCRYPTION_NONCE_DOMAIN.len() + 32 + context.cache_key.len() + 20);
-    input.extend_from_slice(CACHE_ENCRYPTION_NONCE_DOMAIN);
-    input.extend_from_slice(&plaintext_hash);
-    push_len_prefixed_string(&mut input, 1, Some(&context.cache_key));
-    push_u64(&mut input, context.chunk_index);
-    push_u64(&mut input, context.packet_offset);
-    let mac = hmac_sha256(nonce_key, &input);
-    let mut nonce = [0u8; CACHE_ENCRYPTION_NONCE_LENGTH];
-    nonce.copy_from_slice(&mac[..CACHE_ENCRYPTION_NONCE_LENGTH]);
-    nonce
+    let mut hasher = Sha256::new();
+    hasher.update(b"wavey.record.cache-binding.v1\0");
+    hasher.update(descriptor_commitment(descriptor)?);
+    Ok(hasher.finalize().into())
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -1169,14 +425,36 @@ fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-/// Hex-encoded record binding hash, exposed so callers (e.g. the JS cache
-/// layer, via the wasm bindings) can fold the exact same record-identity
-/// notion the encryption itself uses into a pre-decode, record-scoped cache
-/// lookup key, without reimplementing the identity hash.
 pub fn cache_encryption_record_binding_hash_hex(descriptor: &RecordDescriptor) -> Result<String> {
-    Ok(hex_encode(&cache_encryption_record_binding_hash(
-        descriptor,
-    )?))
+    Ok(hex_encode(&cache_encryption_record_binding_hash(descriptor)?))
+}
+
+pub fn derive_cache_encryption_key(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
+    let cache_encryption = descriptor
+        .cache_encryption
+        .as_ref()
+        .context("record descriptor is missing cache encryption descriptor")?;
+    cache_encryption.validate()?;
+    let salt = cache_encryption_record_binding_hash(descriptor)?;
+    Ok(hkdf_sha256_32(
+        &salt,
+        cache_encryption.secret(),
+        CACHE_ENCRYPTION_INFO,
+    ))
+}
+
+pub fn derive_cache_nonce_key(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
+    let cache_encryption = descriptor
+        .cache_encryption
+        .as_ref()
+        .context("record descriptor is missing cache encryption descriptor")?;
+    cache_encryption.validate()?;
+    let salt = cache_encryption_record_binding_hash(descriptor)?;
+    Ok(hkdf_sha256_32(
+        &salt,
+        cache_encryption.secret(),
+        CACHE_ENCRYPTION_NONCE_INFO,
+    ))
 }
 
 pub fn derive_cache_encryption_key_hex(descriptor: &RecordDescriptor) -> Result<String> {
@@ -1196,14 +474,12 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
-
     let mut inner_pad = [0u8; BLOCK_SIZE];
     let mut outer_pad = [0u8; BLOCK_SIZE];
     for index in 0..BLOCK_SIZE {
         inner_pad[index] = key_block[index] ^ 0x36;
         outer_pad[index] = key_block[index] ^ 0x5c;
     }
-
     let mut inner = Sha256::new();
     inner.update(inner_pad);
     inner.update(data);
@@ -1223,6 +499,31 @@ fn hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
     hmac_sha256(&prk, &okm_input)
 }
 
+fn push_len_prefixed_str_u32(out: &mut Vec<u8>, tag: u8, s: &str) {
+    out.push(tag);
+    out.extend_from_slice(&(s.len() as u32).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn derive_cache_nonce(
+    nonce_key: &[u8; 32],
+    context: &CacheEncryptionContext,
+    plaintext: &[u8],
+) -> [u8; CACHE_ENCRYPTION_NONCE_LENGTH] {
+    let plaintext_hash: [u8; 32] = Sha256::digest(plaintext).into();
+    let mut input =
+        Vec::with_capacity(CACHE_ENCRYPTION_NONCE_DOMAIN.len() + 32 + context.cache_key.len() + 24);
+    input.extend_from_slice(CACHE_ENCRYPTION_NONCE_DOMAIN);
+    input.extend_from_slice(&plaintext_hash);
+    push_len_prefixed_str_u32(&mut input, 1, &context.cache_key);
+    input.extend_from_slice(&context.chunk_index.to_be_bytes());
+    input.extend_from_slice(&context.packet_offset.to_be_bytes());
+    let mac = hmac_sha256(nonce_key, &input);
+    let mut nonce = [0u8; CACHE_ENCRYPTION_NONCE_LENGTH];
+    nonce.copy_from_slice(&mac[..CACHE_ENCRYPTION_NONCE_LENGTH]);
+    nonce
+}
+
 pub fn cache_encryption_aad(
     descriptor: &RecordDescriptor,
     context: &CacheEncryptionContext,
@@ -1230,18 +531,19 @@ pub fn cache_encryption_aad(
     let binding_hash = cache_encryption_record_binding_hash(descriptor)?;
     let mut out = Vec::new();
     out.extend_from_slice(CACHE_ENCRYPTION_AAD_DOMAIN);
-    push_u8(&mut out, context.protocol_version);
-    push_u8(&mut out, context.cache_format_version);
+    out.push(context.protocol_version);
+    out.push(context.cache_format_version);
     out.extend_from_slice(&binding_hash);
-    push_len_prefixed_string(&mut out, 1, Some(&context.cache_store_name));
-    push_len_prefixed_string(&mut out, 2, Some(&context.cache_key));
-    push_u64(&mut out, context.chunk_index);
-    push_u64(&mut out, context.packet_offset);
-    push_u64(
-        &mut out,
-        u64::try_from(context.plaintext_length).context("plaintext length exceeds u64")?,
+    push_len_prefixed_str_u32(&mut out, 1, &context.cache_store_name);
+    push_len_prefixed_str_u32(&mut out, 2, &context.cache_key);
+    out.extend_from_slice(&context.chunk_index.to_be_bytes());
+    out.extend_from_slice(&context.packet_offset.to_be_bytes());
+    out.extend_from_slice(
+        &u64::try_from(context.plaintext_length)
+            .context("plaintext length exceeds u64")?
+            .to_be_bytes(),
     );
-    push_len_prefixed_string(&mut out, 3, Some(&context.codec_identifier));
+    push_len_prefixed_str_u32(&mut out, 3, &context.codec_identifier);
     Ok(out)
 }
 
@@ -1321,74 +623,59 @@ pub fn decrypt_cache_envelope(
         .map_err(|_| anyhow::anyhow!("cache authentication failed"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ToneOrdering {
-    BaseProximity,
-    ChromaProximity,
-}
+// ---------------------------------------------------------------------------
+// Agile Cryptographic Attestations & Seek / Encryption Descriptors
+// ---------------------------------------------------------------------------
 
-impl ToneOrdering {
-    pub fn wire_code(self) -> u8 {
-        match self {
-            Self::BaseProximity => TONED_ORDERING_BASE_PROXIMITY,
-            Self::ChromaProximity => TONED_ORDERING_CHROMA_PROXIMITY,
-        }
-    }
-
-    pub fn from_wire_code(code: u8) -> Result<Self> {
-        match code {
-            TONED_ORDERING_BASE_PROXIMITY => Ok(Self::BaseProximity),
-            TONED_ORDERING_CHROMA_PROXIMITY => Ok(Self::ChromaProximity),
-            _ => bail!("unknown toned carrier ordering code {code}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToneSpanDescriptor {
-    pub byte_length: usize,
-    pub base: [u8; 3],
-    pub luma_tolerance: u8,
-    pub bits_per_pixel: u8,
-    pub ordering: ToneOrdering,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedToneSpan {
-    pub index: usize,
-    pub byte_offset: usize,
-    pub byte_length: usize,
-    pub pixel_offset: usize,
-    pub pixel_count: usize,
-    pub base: [u8; 3],
-    pub luma_tolerance: u8,
-    pub bits_per_pixel: u8,
-    pub ordering: ToneOrdering,
-}
-
-/// One signed-release reference over the release commitment. See
-/// `record_core::commitment::release_commitment`.
-/// `SIGNED_RELEASE_REFERENCE_VERSION` fixes SHA-256 and Ed25519, so the
-/// reference carries no algorithm selector.
+/// Cryptographic attestation over a Wavey 1.0 press or deferred commitment.
+///
+/// Supports algorithm agility:
+/// - `sig_alg == 1` (`SIG_ALG_ED25519`): 64-byte inline Ed25519 signature.
+/// - `sig_alg == 2` (`SIG_ALG_ED25519_ML_DSA_65`): 64-byte inline Ed25519
+///   signature + 32-byte `pq_signature_sha256` binding the `3,309`-byte
+///   `ML-DSA-65` post-quantum signature tail stored in `WVS1`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignedReleaseReference {
     pub version: u8,
+    #[serde(default = "default_sig_alg")]
+    pub sig_alg: u8,
     pub release_commitment_sha256: [u8; SIGNED_RELEASE_REFERENCE_HASH_LENGTH],
     pub key_id: Vec<u8>,
     pub signature: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_signature_sha256: Option<[u8; 32]>,
+}
+
+const fn default_sig_alg() -> u8 {
+    SIG_ALG_ED25519
 }
 
 impl SignedReleaseReference {
+    pub fn ed25519(
+        release_commitment_sha256: [u8; 32],
+        key_id: Vec<u8>,
+        signature: Vec<u8>,
+    ) -> Self {
+        Self {
+            version: SIGNED_RELEASE_REFERENCE_VERSION,
+            sig_alg: SIG_ALG_ED25519,
+            release_commitment_sha256,
+            key_id,
+            signature,
+            pq_signature_sha256: None,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
-        if self.version != SIGNED_RELEASE_REFERENCE_VERSION {
+        if self.version != SIGNED_RELEASE_REFERENCE_VERSION && self.version != 2 {
             bail!(
                 "unsupported signed release reference version: {}",
                 self.version
             );
+        }
+        if !matches!(self.sig_alg, SIG_ALG_ED25519 | SIG_ALG_ED25519_ML_DSA_65) {
+            bail!("unsupported signature algorithm code {}", self.sig_alg);
         }
         if self.key_id.is_empty() {
             bail!("signature key ID must not be empty");
@@ -1397,66 +684,102 @@ impl SignedReleaseReference {
             bail!("signature key ID exceeds u16 length limit");
         }
         if self.signature.len() != SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH {
-            bail!("signature must be exactly {SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH} bytes");
+            bail!(
+                "inline Ed25519 signature must be exactly {SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH} bytes"
+            );
+        }
+        match (self.sig_alg, self.pq_signature_sha256.is_some()) {
+            (SIG_ALG_ED25519, true) => {
+                bail!("Ed25519-only attestation must not carry pq_signature_sha256")
+            }
+            (SIG_ALG_ED25519_ML_DSA_65, false) => {
+                bail!("hybrid Ed25519 + ML-DSA-65 attestation requires pq_signature_sha256")
+            }
+            _ => {}
         }
         Ok(())
     }
 }
 
-pub fn encode_cache_encryption_descriptor(
-    cache_encryption: &CacheEncryptionDescriptor,
-) -> Result<Vec<u8>> {
-    cache_encryption.validate()?;
-    let mut out = Vec::with_capacity(4 + CACHE_ENCRYPTION_SECRET_LENGTH);
-    out.push(cache_encryption.version);
-    out.push(cache_encryption.algorithm.wire_code());
-    out.push(cache_encryption.key_derivation.wire_code());
-    out.push(
-        u8::try_from(cache_encryption.secret.len())
-            .context("cache encryption secret exceeds u8")?,
-    );
-    out.extend_from_slice(cache_encryption.secret());
+pub fn encode_signed_release_reference(reference: &SignedReleaseReference) -> Result<Vec<u8>> {
+    reference.validate()?;
+    let mut out = Vec::with_capacity(110);
+    out.push(SIGNED_RELEASE_REFERENCE_VERSION);
+    out.push(reference.sig_alg);
+    out.extend_from_slice(&reference.release_commitment_sha256);
+    encode_varuint(&mut out, reference.key_id.len() as u64);
+    out.extend_from_slice(&reference.key_id);
+    out.extend_from_slice(&reference.signature);
+    if let Some(pq_hash) = &reference.pq_signature_sha256 {
+        out.extend_from_slice(pq_hash);
+    }
     Ok(out)
 }
 
-pub fn decode_cache_encryption_descriptor(bytes: &[u8]) -> Result<CacheEncryptionDescriptor> {
-    if bytes.len() < 4 {
-        bail!("cache encryption descriptor is truncated");
-    }
-    let version = bytes[0];
-    let algorithm = CacheEncryptionAlgorithm::from_wire_code(bytes[1])?;
-    let key_derivation = CacheKeyDerivation::from_wire_code(bytes[2])?;
-    let secret_len = usize::from(bytes[3]);
-    let secret = bytes[4..].to_vec();
-    if secret_len != secret.len() {
-        bail!("cache encryption secret length mismatch");
-    }
-    let descriptor = CacheEncryptionDescriptor {
-        version,
-        algorithm,
-        key_derivation,
-        secret,
+pub fn decode_signed_release_reference(bytes: &[u8]) -> Result<SignedReleaseReference> {
+    let mut cursor = ByteCursor::new(bytes);
+    let version = cursor.read_u8("signed release reference version")?;
+    let sig_alg = cursor.read_u8("signature algorithm")?;
+    let release_commitment_sha256 = cursor
+        .read_bytes(
+            SIGNED_RELEASE_REFERENCE_HASH_LENGTH,
+            "release commitment SHA-256",
+        )?
+        .try_into()
+        .expect("length checked");
+    let key_id_len = usize::try_from(cursor.read_varuint("signature key ID length")?)
+        .context("key ID length overflow")?;
+    let key_id = cursor.read_bytes(key_id_len, "signature key ID")?.to_vec();
+    let signature = cursor
+        .read_bytes(SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH, "signature")?
+        .to_vec();
+    let pq_signature_sha256 = if sig_alg == SIG_ALG_ED25519_ML_DSA_65 {
+        Some(
+            cursor
+                .read_bytes(32, "ML-DSA-65 signature SHA-256")?
+                .try_into()
+                .expect("length checked"),
+        )
+    } else {
+        None
     };
-    descriptor.validate()?;
-    Ok(descriptor)
+
+    if cursor.remaining() != 0 {
+        bail!(
+            "signed release reference contains {} trailing bytes",
+            cursor.remaining()
+        );
+    }
+    let reference = SignedReleaseReference {
+        version,
+        sig_alg,
+        release_commitment_sha256,
+        key_id,
+        signature,
+        pq_signature_sha256,
+    };
+    reference.validate()?;
+    Ok(reference)
 }
 
-/// The content of the silent groove and its capacity.
-///
-/// The radii are in rendered pixels from the centre, and they bound the band as
-/// the cut does. `outer` is the radius at which the groove of the programme
-/// stopped, and `inner` is the radius at which the band of the descriptor
-/// begins. `pixel_capacity` is the pixel count that the spiral lays down
-/// between them, which follows from the feed of the lathe.
-///
-/// `byte_capacity` is the capacity of those pixels under `encoding`. The
-/// segment stores this value rather than deriving it, so a reader that
-/// implements another encoding still reports the room in a band, and so a later
-/// encoding leaves the number of an older record unchanged.
-///
-/// `claim` is a four-byte tag that names the writer of the band. A sidecar
-/// chooses its own tag by its own convention. `None` marks a free band. A claim
-/// with zero bytes reserves the band.
+/// Compact needle-drop seek checkpoint carried in `WVR1` tag `0x05`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeekCheckpoint {
+    pub sample_pts: u64,
+    pub byte_offset: u32,
+    /// Groove radius in `Q9.7` pixels (`radius_px * 128`, `0..=511.99 px`).
+    pub radius_q7: u16,
+}
+
+/// Stream-level `NTE1` encryption metadata carried in `WVR1` tag `0x06`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wvr1EncryptionParams {
+    pub nte1: Nte1StreamHeader,
+    pub key_id: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SilentGrooveExtent {
@@ -1465,32 +788,22 @@ pub struct SilentGrooveExtent {
     pub pixel_capacity: u32,
     pub encoding: u8,
     pub byte_capacity: u32,
-    /// Four bytes naming the owner, or `None` while the band is free.
     #[serde(default)]
     pub claim: Option<[u8; 4]>,
-    /// The part of `byte_capacity` that the claim uses.
     #[serde(default)]
     pub claimed_byte_length: u32,
 }
 
 impl SilentGrooveExtent {
-    /// Whether anything has claimed the band.
     pub fn is_free(&self) -> bool {
         self.claim.is_none()
     }
 
-    /// What is left for a writer, in bytes.
     pub fn free_byte_capacity(&self) -> u32 {
         self.byte_capacity.saturating_sub(self.claimed_byte_length)
     }
 }
 
-/// One silent groove extent segment, as written.
-///
-/// Two shapes: 13 bytes for a free band, and 21 bytes for a claimed band. A
-/// longer payload comes from a later writer, and this decoder reads the
-/// leading bytes and ignores the tail, as it does for every other sized
-/// segment.
 pub fn decode_silent_groove_extent(payload: &[u8]) -> Result<SilentGrooveExtent> {
     const FREE_LENGTH: usize = 13;
     const CLAIMED_LENGTH: usize = 21;
@@ -1498,13 +811,11 @@ pub fn decode_silent_groove_extent(payload: &[u8]) -> Result<SilentGrooveExtent>
     if payload.len() < FREE_LENGTH {
         bail!("silent_groove extent segment is too short");
     }
-
     let outer_radius = u16::from_be_bytes(payload[0..2].try_into().expect("slice length"));
     let inner_radius = u16::from_be_bytes(payload[2..4].try_into().expect("slice length"));
     if inner_radius >= outer_radius {
         bail!("silent_groove extent inner radius is not inside its outer radius");
     }
-
     let pixel_capacity = u32::from_be_bytes(payload[4..8].try_into().expect("slice length"));
     let encoding = payload[8];
     let byte_capacity = u32::from_be_bytes(payload[9..13].try_into().expect("slice length"));
@@ -1515,8 +826,6 @@ pub fn decode_silent_groove_extent(payload: &[u8]) -> Result<SilentGrooveExtent>
         if used > byte_capacity {
             bail!("silent_groove claim is longer than the band it claims");
         }
-        // An all-zero value is outside the tag space. A writer that takes the
-        // band and names no owner writes the free shape.
         if tag == [0, 0, 0, 0] {
             bail!("silent_groove claim tag is empty");
         }
@@ -1536,7 +845,6 @@ pub fn decode_silent_groove_extent(payload: &[u8]) -> Result<SilentGrooveExtent>
     })
 }
 
-/// The same, as bytes.
 pub fn encode_silent_groove_extent(extent: &SilentGrooveExtent) -> Result<Vec<u8>> {
     if extent.inner_radius >= extent.outer_radius {
         bail!("silent_groove extent inner radius is not inside its outer radius");
@@ -1544,7 +852,6 @@ pub fn encode_silent_groove_extent(extent: &SilentGrooveExtent) -> Result<Vec<u8
     if extent.claimed_byte_length > extent.byte_capacity {
         bail!("silent_groove claim is longer than the band it claims");
     }
-
     let mut bytes = Vec::with_capacity(21);
     bytes.extend_from_slice(&extent.outer_radius.to_be_bytes());
     bytes.extend_from_slice(&extent.inner_radius.to_be_bytes());
@@ -1561,156 +868,26 @@ pub fn encode_silent_groove_extent(extent: &SilentGrooveExtent) -> Result<Vec<u8
     } else if extent.claimed_byte_length != 0 {
         bail!("silent_groove extent has claimed bytes but no claim");
     }
-
     Ok(bytes)
 }
 
-/// Decoded BRD1 carrier descriptor.
-///
-/// `record_profile` identifies the canonical Bitneedle carrier profile that
-/// decodes the raster geometry. BRS1 and the codec-specific validation assign
-/// The hand a lathe cuts and a platter plays: anticlockwise inward, because
-/// the platter turns clockwise under a head that does not travel. An absent
-/// segment 34 reads as this hand, which is what every record this build cuts
-/// carries.
-fn clockwise_by_default() -> bool {
-    false
-}
-
-/// An absent segment 35 selects the geometry that came before revision 1.
-///
-/// A record with no segment 35 was written before segment 35 existed, which is
-/// to say before revision 1 existed. The absent segment therefore reads as the
-/// earlier trailer. The opposite default made every record already cut claim
-/// bands that it was cut without, which is the fault that this segment
-/// prevents.
-fn original_lead_out_geometry() -> u8 {
-    LEAD_OUT_GEOMETRY_REVISION_DRAFT04
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordDescriptor {
-    pub version: u8,
-    pub checksum_protected: bool,
-    pub b_value_bits: u64,
-    /// Where the programme's groove stops and the silent groove takes over, in
-    /// rendered pixels. Zero for a cut that reaches the label.
-    #[serde(default)]
-    pub cut_inner_radius: u16,
-    /// The silent groove s spiral `b` — the feed, never the turn count.
-    ///
-    /// Serialized as `leadOutBValueBits` under the earlier name for the band.
-    /// The alias keeps descriptor JSON written under that vocabulary readable.
-    /// The wire bytes hold their positions, so this field remains prefix octets
-    /// 21..29.
-    #[serde(default, alias = "leadOutBValueBits")]
-    pub silent_groove_b_value_bits: u64,
-    /// The groove geometry family. A v2 record always carries
-    /// [`SpiralFamily::Archimedean`]. A v3 record may carry vari-pitch. The
-    /// defaults keep every existing serialized form valid.
-    #[serde(default)]
-    pub spiral_family: SpiralFamily,
-    /// Whether the groove of the programme winds clockwise from its start
-    /// angle. A lathe cuts anticlockwise inward — the platter turns clockwise
-    /// under a head that does not travel — so the house hand is anticlockwise
-    /// and that is the default here: an absent segment reads as the lathe cut.
-    /// [`SEGMENT_GROOVE_HANDEDNESS`] names the other hand, a clockwise groove,
-    /// which a reader must retrace as the mirror of this one.
-    #[serde(default = "clockwise_by_default")]
-    pub spiral_clockwise: bool,
-    pub record_profile: String,
-    pub stream_byte_length: usize,
-    pub payload_encoding: String,
-    pub title: Option<String>,
-    pub artist: Option<String>,
-    pub release_id: Option<[u8; RELEASE_ID_LENGTH]>,
-    pub catalog_number: Option<String>,
-    pub label: Option<String>,
-    pub artwork_credit: Option<String>,
-    pub canonical_url: Option<String>,
-    pub created_at: Option<u64>,
-    /// Phonographic (℗) copyright year — the P-line year shown in credits.
-    pub copyright_year: Option<u16>,
-    /// Phonographic (℗) copyright holder text (e.g. the artist, optionally with
-    /// a licensing clause). Distinct from `label` (the record label).
-    pub copyright_holder: Option<String>,
-    pub signed_release_reference: Option<SignedReleaseReference>,
-    pub bsc_pointer: Option<Vec<u8>>,
-    pub tone_spans: Vec<ToneSpanDescriptor>,
-    /// The continuous background tone field for a toned-v3 groove; absent for
-    /// every other encoding.
-    #[serde(default)]
-    pub tone_field: Option<ToneFieldDescriptor>,
-    pub cache_encryption: Option<CacheEncryptionDescriptor>,
-    /// The on-chain anchor, written after pressing. BRD1 treats it as opaque
-    /// bytes, and the chain defines the meaning of a chain reference.
-    pub chain_anchor: Option<Vec<u8>>,
-    /// Every other signature over the same release commitment.
-    pub additional_signatures: Vec<SignedReleaseReference>,
-    /// ISRCs by track index, ascending. Empty when none have been issued.
-    pub isrcs: Vec<TrackIsrc>,
-    /// The release barcode, as issued.
-    pub upc: Option<String>,
-    /// The signature over the fields above that arrive after the press. A
-    /// record that carries any of those fields must carry this signature.
-    pub deferred_attestation: Option<SignedReleaseReference>,
-    /// Which revision of the lead-out geometry drew this record's run-out.
-    /// See [`SEGMENT_LEAD_OUT_GEOMETRY`].
-    #[serde(default = "original_lead_out_geometry")]
-    pub lead_out_geometry_revision: u8,
-    /// The one tone that the trailer is cut in, for a trailer with its own
-    /// tone. An absent value means that the band follows the wheel of the
-    /// record, or that the record carries no tone. See
-    /// [`SEGMENT_LEAD_OUT_GEOMETRY`].
-    #[serde(default)]
-    pub run_out_tone: Option<[u8; 3]>,
-    /// The silent groove that the cut left: the groove between the programme and the
-    /// inner band of the descriptor, and the owner of any claim on it. Absent
-    /// on a record whose programme ran to the label.
-    #[serde(default)]
-    pub silent_groove: Option<SilentGrooveExtent>,
-    /// Playback speed in hundredths of an RPM (e.g. `3333` for 33⅓, `4500` for
-    /// 45, `7800` for 78). Decouples speed from disc diameter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub playback_rpm_centi: Option<u16>,
-    /// Multi-side / multi-disc release topology (Side A/B/C/D, disc N of M,
-    /// optional shared release-set ULID).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub side_topology: Option<SideTopology>,
-    /// Centre-hole configuration carried independently of disc diameter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub centre_hole: Option<CentreHoleKind>,
-    /// Run-out / stamper matrix etching string.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub matrix_number: Option<String>,
-    /// Composition (`©`) copyright notice alongside phonographic (`℗`) fields.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub composition_copyright: Option<CompositionCopyright>,
-    /// Per-track artist and credit overrides (compilations, featured artists).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub track_credits: Vec<TrackCredit>,
-}
-
-/// Multi-side / multi-disc topology metadata carried by [`SEGMENT_SIDE_TOPOLOGY`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SideTopology {
-    /// Side label (e.g. `"A"`, `"B"`, `"C"`, `"D"`), 1..=16 UTF-8 bytes.
     pub side: String,
-    /// 1-based disc number within the release (1 for single disc).
     pub disc_number: u8,
-    /// Total discs in the release (`0` when unspecified, otherwise `>= disc_number`).
     pub disc_count: u8,
-    /// Optional 16-byte ULID linking all sides/discs of a multi-face release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_id: Option<[u8; RELEASE_ID_LENGTH]>,
 }
 
-/// Physical centre-hole configuration carried by [`SEGMENT_CENTRE_HOLE`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Physical centre-hole mode. `SmallSpindle` (UK `7.24 mm` solid centre) is the
+/// default across all three profiles; `LargeDink` (`38.1 mm` US 45 dink) and
+/// `PushOutKnockout` are explicit options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CentreHoleKind {
+    #[default]
     SmallSpindle = 0,
     LargeDink = 1,
     PushOutKnockout = 2,
@@ -1732,9 +909,13 @@ impl CentreHoleKind {
         }
     }
 
+    pub fn has_dink_cutout(self) -> bool {
+        matches!(self, Self::LargeDink | Self::PushOutKnockout)
+    }
+
     pub fn parse_str(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "small" | "smallspindle" | "small_spindle" | "small-spindle" | "spindle" => {
+            "small" | "smallspindle" | "small_spindle" | "small-spindle" | "spindle" | "uk" => {
                 Ok(Self::SmallSpindle)
             }
             "dink" | "largedink" | "large_dink" | "large-dink" | "jukebox" => Ok(Self::LargeDink),
@@ -1746,7 +927,6 @@ impl CentreHoleKind {
     }
 }
 
-/// Composition (`©`) copyright line carried by [`SEGMENT_COMPOSITION_COPYRIGHT`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompositionCopyright {
@@ -1754,7 +934,6 @@ pub struct CompositionCopyright {
     pub holder: String,
 }
 
-/// Per-track artist and/or credits carried by [`SEGMENT_TRACK_CREDITS`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackCredit {
@@ -1765,8 +944,291 @@ pub struct TrackCredit {
     pub credits: Option<String>,
 }
 
-/// Converts a playback speed in RPM (e.g. `33.333333`, `45.0`, `78.0`) into
-/// centi-RPM (`u16`) for [`SEGMENT_PLAYBACK_RPM`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackIsrc {
+    #[serde(alias = "track_index")]
+    pub track_index: u16,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackIswc {
+    #[serde(alias = "track_index")]
+    pub track_index: u16,
+    pub code: String,
+}
+
+/// Standard DDEX / DSP parental and audio content advisory classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContentAdvisory {
+    Clean = 1,
+    Explicit = 2,
+    Instrumental = 3,
+}
+
+impl ContentAdvisory {
+    pub const fn wire_code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_wire_code(code: u8) -> Result<Option<Self>> {
+        match code {
+            0 => Ok(None),
+            1 => Ok(Some(Self::Clean)),
+            2 => Ok(Some(Self::Explicit)),
+            3 => Ok(Some(Self::Instrumental)),
+            other => bail!("unsupported content advisory code {other}"),
+        }
+    }
+
+    pub fn parse_str(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "clean" | "non-explicit" | "nonexplicit" | "not-explicit" => Ok(Self::Clean),
+            "explicit" => Ok(Self::Explicit),
+            "instrumental" => Ok(Self::Instrumental),
+            other => bail!("unsupported content advisory {other:?}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToneFieldDescriptor {
+    pub grid_size: u8,
+    pub bits_per_pixel: u8,
+    pub feedback_q8: u8,
+    pub gap_lightness_q8: u8,
+    #[serde(default)]
+    pub raw_8bit_cells: bool,
+    pub cells: Vec<[u8; 3]>,
+    #[serde(default)]
+    pub gap_switch_offsets: Vec<usize>,
+}
+
+fn clockwise_by_default() -> bool {
+    false
+}
+
+fn default_lead_out_revision() -> u8 {
+    LEAD_OUT_GEOMETRY_REVISION
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordDescriptor {
+    pub version: u8,
+    pub checksum_protected: bool,
+    pub b_value_bits: u64,
+    #[serde(default)]
+    pub base_pitch_q16: u32,
+    #[serde(default)]
+    pub cut_inner_radius: u16,
+    #[serde(default, alias = "leadOutBValueBits")]
+    pub silent_groove_b_value_bits: u64,
+    #[serde(default)]
+    pub silent_pitch_q16: u32,
+    #[serde(default)]
+    pub fec_parity_len: u16,
+    #[serde(default)]
+    pub spiral_family: SpiralFamily,
+    #[serde(default = "clockwise_by_default")]
+    pub spiral_clockwise: bool,
+    pub record_profile: String,
+    pub stream_byte_length: usize,
+    pub payload_encoding: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub release_id: Option<[u8; RELEASE_ID_LENGTH]>,
+    pub catalog_number: Option<String>,
+    pub label: Option<String>,
+    pub artwork_credit: Option<String>,
+    pub canonical_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    pub created_at: Option<u64>,
+    pub copyright_year: Option<u16>,
+    pub copyright_holder: Option<String>,
+    pub signed_release_reference: Option<SignedReleaseReference>,
+    /// Encoded `WVS1` sidecar pointer stored in post-press trailer tag `0x10`.
+    #[serde(default, alias = "wvsPointer")]
+    pub bsc_pointer: Option<Vec<u8>>,
+    #[serde(default)]
+    pub tone_field: Option<ToneFieldDescriptor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seek_points: Vec<SeekCheckpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waveform_overview: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption_params: Option<Wvr1EncryptionParams>,
+    pub cache_encryption: Option<CacheEncryptionDescriptor>,
+    pub chain_anchor: Option<Vec<u8>>,
+    pub additional_signatures: Vec<SignedReleaseReference>,
+    pub isrcs: Vec<TrackIsrc>,
+    pub upc: Option<String>,
+    pub deferred_attestation: Option<SignedReleaseReference>,
+    #[serde(default = "default_lead_out_revision")]
+    pub lead_out_geometry_revision: u8,
+    #[serde(default)]
+    pub run_out_tone: Option<[u8; 3]>,
+    #[serde(default)]
+    pub silent_groove: Option<SilentGrooveExtent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_speed: Option<PlaybackSpeed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_rpm_centi: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_topology: Option<SideTopology>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centre_hole: Option<CentreHoleKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matrix_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition_copyright: Option<CompositionCopyright>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_credits: Vec<TrackCredit>,
+    /// Press-time per-track ISO 3901 ISRCs carried in immutable core tag `0x02`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub press_isrcs: Vec<TrackIsrc>,
+    /// Press-time GS1 GTIN / UPC-A / EAN-13 barcode carried in immutable core tag `0x02`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub press_upc: Option<String>,
+    /// Official street release date (`YYYY-MM-DD`, `YYYY-MM`, or `YYYY`) in tag `0x02`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    /// Per-track ISO 15707 composition ISWCs (`TNNNNNNNNNC`) in tag `0x02`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub iswcs: Vec<TrackIswc>,
+    /// DSP content advisory (`Clean`, `Explicit`, `Instrumental`) in tag `0x02`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_advisory: Option<ContentAdvisory>,
+    /// Primary editorial genre in tag `0x02`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
+    /// Primary audio/lyrics BCP-47 language tag (e.g. `"en"`, `"zxx"`) in tag `0x02`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+impl RecordDescriptor {
+    pub fn resolved_base_pitch_q16(&self) -> u32 {
+        if self.base_pitch_q16 > 0 {
+            self.base_pitch_q16
+        } else {
+            b_value_to_pitch_per_turn_q16(f64::from_bits(self.b_value_bits))
+        }
+    }
+
+    pub fn resolved_silent_pitch_q16(&self) -> u32 {
+        if self.silent_pitch_q16 > 0 {
+            self.silent_pitch_q16
+        } else {
+            let b = f64::from_bits(self.silent_groove_b_value_bits);
+            if b.is_finite() && b > 0.0 {
+                b_value_to_pitch_per_turn_q16(b)
+            } else {
+                0
+            }
+        }
+    }
+
+    pub fn b_value(&self) -> f64 {
+        pitch_per_turn_q16_to_b_value(self.resolved_base_pitch_q16())
+    }
+
+    pub fn resolved_playback_speed(&self) -> Result<PlaybackSpeed> {
+        if let Some(speed) = self.playback_speed {
+            return Ok(speed);
+        }
+        if let Some(centi) = self.playback_rpm_centi {
+            return Ok(match centi {
+                4500 => PlaybackSpeed::Rpm45,
+                3333 => PlaybackSpeed::Rpm33Third,
+                7826 | 7800 => PlaybackSpeed::Rpm78,
+                other => PlaybackSpeed::CustomMilliRpm(u32::from(other) * 10),
+            });
+        }
+        PlaybackSpeed::default_for_profile(&self.record_profile)
+    }
+
+    pub fn playback_rpm(&self) -> Option<f64> {
+        if let Some(speed) = self.playback_speed {
+            return Some(speed.as_f64_rpm());
+        }
+        self.playback_rpm_centi.map(|centi| f64::from(centi) / 100.0)
+    }
+
+    pub fn resolved_centre_hole(&self) -> CentreHoleKind {
+        self.centre_hole.unwrap_or(CentreHoleKind::SmallSpindle)
+    }
+
+    /// Returns press-time ISRCs when present, otherwise post-press deferred ISRCs.
+    pub fn effective_isrcs(&self) -> &[TrackIsrc] {
+        if !self.press_isrcs.is_empty() {
+            &self.press_isrcs
+        } else {
+            &self.isrcs
+        }
+    }
+
+    /// Returns the press-time GTIN/UPC/EAN barcode when present, otherwise any deferred barcode.
+    pub fn effective_upc(&self) -> Option<&str> {
+        self.press_upc.as_deref().or(self.upc.as_deref())
+    }
+
+    pub fn wvs_pointer(&self) -> Option<&[u8]> {
+        self.bsc_pointer.as_deref()
+    }
+
+    pub fn cache_encryption(&self) -> Option<&CacheEncryptionDescriptor> {
+        self.cache_encryption.as_ref()
+    }
+
+    pub fn validate_cache_encryption(&self) -> Result<()> {
+        if let Some(cache_encryption) = self.cache_encryption.as_ref() {
+            cache_encryption.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Decoded 32-byte `WVR1` rim prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DescriptorPrefix {
+    pub version: u8,
+    pub flags: u8,
+    pub profile_code: u8,
+    pub groove_mode: u8,
+    pub core_len: usize,
+    pub trailer_len: usize,
+    pub audio_byte_len: usize,
+    pub base_pitch_q16: u32,
+    pub cut_inner_radius: u16,
+    pub fec_parity_len: usize,
+    pub silent_pitch_q16: u32,
+    pub prefix_crc32: u32,
+}
+
+impl DescriptorPrefix {
+    pub fn payload_len(&self) -> usize {
+        RECORD_DESCRIPTOR_PREFIX_LENGTH + self.core_len + self.trailer_len
+    }
+
+    pub fn total_wire_len(&self) -> usize {
+        self.payload_len() + self.fec_parity_len
+    }
+
+    pub fn b_value(&self) -> f64 {
+        pitch_per_turn_q16_to_b_value(self.base_pitch_q16)
+    }
+
+    pub fn spiral_clockwise(&self) -> bool {
+        (self.flags & WVR1_FLAG_CLOCKWISE) != 0
+    }
+}
+
 pub fn rpm_to_centi(rpm: f64) -> Result<u16> {
     if !(rpm.is_finite() && rpm > 0.0) {
         bail!("playback RPM must be finite and positive, got {rpm}");
@@ -1776,6 +1238,310 @@ pub fn rpm_to_centi(rpm: f64) -> Result<u16> {
         bail!("playback RPM {rpm} is out of representable centi-RPM range");
     }
     Ok(scaled as u16)
+}
+
+pub fn normalize_isrc(value: &str) -> Result<String> {
+    let trimmed = value.trim();
+    let stripped = if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("isrc") {
+        trimmed[4..].trim_start_matches(':').trim()
+    } else {
+        trimmed
+    };
+    let code: String = stripped
+        .chars()
+        .filter(|character| !matches!(character, '-' | ' '))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if code.len() != ISRC_LENGTH {
+        bail!("ISRC must be {ISRC_LENGTH} characters, got {}", code.len());
+    }
+    let bytes = code.as_bytes();
+    if !bytes[..2].iter().all(u8::is_ascii_alphabetic) {
+        bail!("ISRC country code must be two letters");
+    }
+    if !bytes[2..5].iter().all(u8::is_ascii_alphanumeric) {
+        bail!("ISRC registrant code must be three letters or digits");
+    }
+    if !bytes[5..].iter().all(u8::is_ascii_digit) {
+        bail!("ISRC year and designation must be seven digits");
+    }
+    Ok(code)
+}
+
+pub fn format_isrc(value: &str) -> Result<String> {
+    let code = normalize_isrc(value)?;
+    Ok(format!(
+        "{}-{}-{}-{}",
+        &code[0..2],
+        &code[2..5],
+        &code[5..7],
+        &code[7..12]
+    ))
+}
+
+/// Validates and normalizes an ISO 15707 ISWC (`T-NNN.NNN.NNN-C` -> `TNNNNNNNNNC`),
+/// verifying the weighted modulo-10 check digit `(1 + sum_{i=1..=9} i * d_i + C) % 10 == 0`.
+pub fn normalize_iswc(value: &str) -> Result<String> {
+    let trimmed = value.trim();
+    let stripped = if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("iswc") {
+        trimmed[4..].trim_start_matches(':').trim()
+    } else {
+        trimmed
+    };
+    let code: String = stripped
+        .chars()
+        .filter(|c| !matches!(c, '-' | '.' | ' '))
+        .collect::<String>()
+        .to_ascii_uppercase();
+    if code.len() != ISWC_LENGTH {
+        bail!("ISWC must be {ISWC_LENGTH} characters (T + 9 digits + check digit), got {}", code.len());
+    }
+    let bytes = code.as_bytes();
+    if bytes[0] != b'T' {
+        bail!("ISWC must begin with prefix 'T'");
+    }
+    if !bytes[1..].iter().all(u8::is_ascii_digit) {
+        bail!("ISWC work number and check digit must be ten ASCII digits");
+    }
+    let mut sum: u32 = 1;
+    for (i, &b) in bytes[1..10].iter().enumerate() {
+        sum += ((i as u32) + 1) * u32::from(b - b'0');
+    }
+    let expected_check = (10 - (sum % 10)) % 10;
+    let actual_check = u32::from(bytes[10] - b'0');
+    if actual_check != expected_check {
+        bail!("ISWC check digit mismatch (expected {expected_check}, got {actual_check})");
+    }
+    Ok(code)
+}
+
+pub fn format_iswc(value: &str) -> Result<String> {
+    let code = normalize_iswc(value)?;
+    Ok(format!(
+        "T-{}.{}.{}-{}",
+        &code[1..4],
+        &code[4..7],
+        &code[7..10],
+        &code[10..11]
+    ))
+}
+
+pub fn normalize_release_date(value: &str) -> Result<String> {
+    let s = value.trim();
+    let bytes = s.as_bytes();
+    let parse_u16 = |slice: &[u8], label: &str| -> Result<u16> {
+        if !slice.iter().all(u8::is_ascii_digit) {
+            bail!("release date {label} must contain ASCII digits only");
+        }
+        std::str::from_utf8(slice)?
+            .parse::<u16>()
+            .context("invalid release date number")
+    };
+    match bytes.len() {
+        4 => {
+            let year = parse_u16(bytes, "year")?;
+            ensure!((1000..=9999).contains(&year), "release date year out of range");
+            Ok(s.to_owned())
+        }
+        7 => {
+            ensure!(bytes[4] == b'-', "release date must use YYYY-MM format");
+            let year = parse_u16(&bytes[0..4], "year")?;
+            let month = parse_u16(&bytes[5..7], "month")?;
+            ensure!((1000..=9999).contains(&year), "release date year out of range");
+            ensure!((1..=12).contains(&month), "release date month must be 01..=12");
+            Ok(s.to_owned())
+        }
+        10 => {
+            ensure!(
+                bytes[4] == b'-' && bytes[7] == b'-',
+                "release date must use YYYY-MM-DD format"
+            );
+            let year = parse_u16(&bytes[0..4], "year")?;
+            let month = parse_u16(&bytes[5..7], "month")?;
+            let day = parse_u16(&bytes[8..10], "day")?;
+            ensure!((1000..=9999).contains(&year), "release date year out of range");
+            ensure!((1..=12).contains(&month), "release date month must be 01..=12");
+            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+            let max_day = match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 if leap => 29,
+                2 => 28,
+                _ => unreachable!(),
+            };
+            ensure!(
+                (1..=max_day).contains(&day),
+                "release date day {day:02} is out of range for {year:04}-{month:02}"
+            );
+            Ok(s.to_owned())
+        }
+        _ => bail!("release date must be ISO 8601 YYYY, YYYY-MM, or YYYY-MM-DD"),
+    }
+}
+
+pub fn normalize_language_tag(value: &str) -> Result<String> {
+    let s = value.trim();
+    ensure!(
+        (2..=35).contains(&s.len()),
+        "BCP-47 language tag must be 2..=35 characters"
+    );
+    ensure!(
+        s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+        "BCP-47 language tag must contain ASCII letters, digits, or hyphens"
+    );
+    let parts: Vec<&str> = s.split('-').collect();
+    ensure!(
+        parts.iter().all(|part| !part.is_empty()),
+        "BCP-47 language tag must not start, end, or repeat hyphens"
+    );
+    let primary = parts[0];
+    ensure!(
+        (2..=3).contains(&primary.len()) && primary.bytes().all(|b| b.is_ascii_alphabetic()),
+        "BCP-47 primary language subtag must be 2 or 3 ASCII letters"
+    );
+    Ok(s.to_owned())
+}
+
+pub fn normalize_upc(value: &str) -> Result<String> {
+    let digits: String = value.chars().filter(|c| !matches!(c, '-' | ' ')).collect();
+    if !matches!(digits.len(), 12 | 13 | 14) {
+        bail!(
+            "barcode must be 12, 13 or 14 digits (UPC-A, EAN-13, GTIN-14), got {}",
+            digits.len()
+        );
+    }
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        bail!("barcode must be digits only");
+    }
+    let bytes = digits.as_bytes();
+    let check = (bytes[bytes.len() - 1] - b'0') as u32;
+    let sum: u32 = bytes[..bytes.len() - 1]
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, byte)| {
+            let digit = (byte - b'0') as u32;
+            if index % 2 == 0 {
+                digit * 3
+            } else {
+                digit
+            }
+        })
+        .sum();
+    if (10 - (sum % 10)) % 10 != check {
+        bail!("barcode check digit is wrong");
+    }
+    Ok(digits)
+}
+
+pub fn encode_isrc_segment(isrcs: &[TrackIsrc]) -> Result<Vec<u8>> {
+    let mut sorted = isrcs.to_vec();
+    sorted.sort_by_key(|entry| entry.track_index);
+    if sorted
+        .windows(2)
+        .any(|pair| pair[0].track_index == pair[1].track_index)
+    {
+        bail!("two ISRCs claim the same track");
+    }
+    let mut out = Vec::with_capacity(2 + sorted.len() * (2 + ISRC_LENGTH));
+    out.extend_from_slice(
+        &u16::try_from(sorted.len())
+            .context("ISRC count exceeds u16")?
+            .to_be_bytes(),
+    );
+    for entry in &sorted {
+        out.extend_from_slice(&entry.track_index.to_be_bytes());
+        out.extend_from_slice(normalize_isrc(&entry.code)?.as_bytes());
+    }
+    Ok(out)
+}
+
+pub fn decode_isrc_segment(payload: &[u8]) -> Result<Vec<TrackIsrc>> {
+    if payload.len() < 2 {
+        bail!("ISRC segment is truncated");
+    }
+    let count = u16::from_be_bytes(payload[..2].try_into().expect("slice length")) as usize;
+    let expected = 2 + count * (2 + ISRC_LENGTH);
+    if payload.len() != expected {
+        bail!(
+            "ISRC segment declares {count} codes but is {} bytes",
+            payload.len()
+        );
+    }
+    let mut entries = Vec::with_capacity(count);
+    let mut previous: Option<u16> = None;
+    for index in 0..count {
+        let at = 2 + index * (2 + ISRC_LENGTH);
+        let track_index = u16::from_be_bytes(payload[at..at + 2].try_into().expect("slice length"));
+        if let Some(prev) = previous {
+            if track_index <= prev {
+                bail!("ISRCs must be in ascending track order without repeats");
+            }
+        }
+        previous = Some(track_index);
+        let code = std::str::from_utf8(&payload[at + 2..at + 2 + ISRC_LENGTH])
+            .context("ISRC is not valid UTF-8")?;
+        entries.push(TrackIsrc {
+            track_index,
+            code: normalize_isrc(code)?,
+        });
+    }
+    Ok(entries)
+}
+
+pub fn encode_iswc_segment(iswcs: &[TrackIswc]) -> Result<Vec<u8>> {
+    let mut sorted = iswcs.to_vec();
+    sorted.sort_by_key(|entry| entry.track_index);
+    if sorted
+        .windows(2)
+        .any(|pair| pair[0].track_index == pair[1].track_index)
+    {
+        bail!("two ISWCs claim the same track");
+    }
+    let mut out = Vec::with_capacity(2 + sorted.len() * (2 + ISWC_LENGTH));
+    out.extend_from_slice(
+        &u16::try_from(sorted.len())
+            .context("ISWC count exceeds u16")?
+            .to_be_bytes(),
+    );
+    for entry in &sorted {
+        out.extend_from_slice(&entry.track_index.to_be_bytes());
+        out.extend_from_slice(normalize_iswc(&entry.code)?.as_bytes());
+    }
+    Ok(out)
+}
+
+pub fn decode_iswc_segment(payload: &[u8]) -> Result<Vec<TrackIswc>> {
+    if payload.len() < 2 {
+        bail!("ISWC segment is truncated");
+    }
+    let count = u16::from_be_bytes(payload[..2].try_into().expect("slice length")) as usize;
+    let expected = 2 + count * (2 + ISWC_LENGTH);
+    if payload.len() != expected {
+        bail!(
+            "ISWC segment declares {count} codes but is {} bytes",
+            payload.len()
+        );
+    }
+    let mut entries = Vec::with_capacity(count);
+    let mut previous: Option<u16> = None;
+    for index in 0..count {
+        let at = 2 + index * (2 + ISWC_LENGTH);
+        let track_index = u16::from_be_bytes(payload[at..at + 2].try_into().expect("slice length"));
+        if let Some(prev) = previous {
+            if track_index <= prev {
+                bail!("ISWCs must be in ascending track order without repeats");
+            }
+        }
+        previous = Some(track_index);
+        let code = std::str::from_utf8(&payload[at + 2..at + 2 + ISWC_LENGTH])
+            .context("ISWC is not valid UTF-8")?;
+        entries.push(TrackIswc {
+            track_index,
+            code: normalize_iswc(code)?,
+        });
+    }
+    Ok(entries)
 }
 
 pub fn encode_side_topology(topology: &SideTopology) -> Result<Vec<u8>> {
@@ -1789,7 +1555,9 @@ pub fn encode_side_topology(topology: &SideTopology) -> Result<Vec<u8>> {
     if topology.disc_count != 0 && topology.disc_count < topology.disc_number {
         bail!("side topology disc_count must be 0 or at least disc_number");
     }
-    let mut out = Vec::with_capacity(3 + side.len() + if topology.set_id.is_some() { RELEASE_ID_LENGTH } else { 0 });
+    let mut out = Vec::with_capacity(
+        3 + side.len() + if topology.set_id.is_some() { RELEASE_ID_LENGTH } else { 0 },
+    );
     out.push(topology.disc_number);
     out.push(topology.disc_count);
     out.push(side.len() as u8);
@@ -1916,7 +1684,8 @@ pub fn decode_track_credits(payload: &[u8]) -> Result<Vec<TrackCredit>> {
             }
         }
         previous_index = Some(track_index);
-        let artist_len = usize::from(u16::from_be_bytes([payload[offset + 2], payload[offset + 3]]));
+        let artist_len =
+            usize::from(u16::from_be_bytes([payload[offset + 2], payload[offset + 3]]));
         offset += 4;
         if offset + artist_len + 2 > payload.len() {
             bail!("track credits artist truncated");
@@ -1947,539 +1716,50 @@ pub fn decode_track_credits(payload: &[u8]) -> Result<Vec<TrackCredit>> {
     Ok(entries)
 }
 
-/// One recording's ISRC, against the track it belongs to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrackIsrc {
-    pub track_index: u16,
-    /// Canonical form: uppercase, unhyphenated, 12 characters.
-    pub code: String,
-}
-
-impl RecordDescriptor {
-    pub fn b_value(&self) -> f64 {
-        f64::from_bits(self.b_value_bits)
+pub fn validate_signature_set(descriptor: &RecordDescriptor) -> Result<()> {
+    if descriptor.additional_signatures.is_empty() {
+        return Ok(());
     }
-
-    /// Declared playback speed in RPM, if [`SEGMENT_PLAYBACK_RPM`] was present.
-    pub fn playback_rpm(&self) -> Option<f64> {
-        self.playback_rpm_centi.map(|centi| f64::from(centi) / 100.0)
-    }
-
-    pub fn cache_encryption(&self) -> Option<&CacheEncryptionDescriptor> {
-        self.cache_encryption.as_ref()
-    }
-
-    pub fn validate_cache_encryption(&self) -> Result<()> {
-        if let Some(cache_encryption) = self.cache_encryption.as_ref() {
-            cache_encryption.validate()?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DescriptorPrefix {
-    pub version: u8,
-    pub payload_len: usize,
-    pub segment_count: usize,
-    pub segment_stream_len: usize,
-    pub b_value_bits: u64,
-    /// The radius, in rendered pixels, at which the groove of the programme
-    /// stops and the silent groove begins. Zero means that the cut ran to the label
-    /// and left no silent groove
-    pub cut_inner_radius: u16,
-    /// The spiral `b` of the silent groove The descriptor declares this feed,
-    /// because the wire holds no turn count. A reader derives the turn count as
-    /// a lathe produces it, from the remaining travel and this feed.
-    pub silent_groove_b_value_bits: u64,
-}
-
-pub fn metadata_pixel_count_for_byte_length(byte_length: usize) -> usize {
-    byte_length
-        .saturating_mul(8)
-        .div_ceil(METADATA_BITS_PER_PIXEL as usize)
-}
-
-pub fn metadata_byte_capacity_for_pixel_count(pixel_count: usize) -> usize {
-    pixel_count.saturating_mul(METADATA_BITS_PER_PIXEL as usize) / 8
-}
-
-/// The lead-out geometry revision, read out of however much of the stream is
-/// in hand. A reader traces the trailer at this revision. The segment is
-/// written at the front of the body, so the lead-in carries it. An absent
-/// segment names [`LEAD_OUT_GEOMETRY_REVISION_DRAFT04`].
-pub fn lead_out_geometry_revision_from_partial_stream(bytes: &[u8]) -> u8 {
-    segment_from_partial_stream(bytes, SEGMENT_LEAD_OUT_GEOMETRY)
-        .and_then(|payload| payload.first().copied())
-        .unwrap_or(LEAD_OUT_GEOMETRY_REVISION_DRAFT04)
-}
-
-/// The programme's hand, read out of however much of the stream is in hand.
-///
-/// The lead-out starts on the programme's angle, so a reader that has spilled
-/// into the trailer needs the hand before it can trace the silent groove and run-out.
-/// The house hand is anticlockwise; an absent segment means exactly that.
-pub fn spiral_clockwise_from_partial_stream(bytes: &[u8]) -> Option<bool> {
-    let payload = segment_from_partial_stream(bytes, SEGMENT_GROOVE_HANDEDNESS)?;
-    if payload.len() != 1 || payload[0] > 1 {
-        return None;
-    }
-
-    Some(payload[0] == 1)
-}
-
-/// The programme's spiral geometry family, read out of however much of the
-/// stream is in hand.
-///
-/// The lead-out starts on the programme's angle, so a reader that has spilled
-/// into the trailer needs the vari-pitch family before it can trace the
-/// run-out. An absent segment means `SpiralFamily::Archimedean`.
-pub fn spiral_family_from_partial_stream(bytes: &[u8]) -> Option<SpiralFamily> {
-    let payload = segment_from_partial_stream(bytes, SEGMENT_SPIRAL_GEOMETRY)?;
-    decode_spiral_geometry_payload(payload).ok()
-}
-
-fn decode_spiral_geometry_payload(payload: &[u8]) -> Result<SpiralFamily> {
-    if ![17usize, 25, 34, 42, 90].contains(&payload.len()) {
-        bail!("spiral geometry segment has invalid length");
-    }
-    if payload[0] != SPIRAL_FAMILY_VARI_PITCH_CODE {
-        bail!("unsupported spiral family code {}", payload[0]);
-    }
-    let depth = f64::from_bits(u64::from_be_bytes(
-        payload[1..9].try_into().expect("slice length"),
-    ));
-    let seed = u64::from_be_bytes(payload[9..17].try_into().expect("slice length"));
-    let definition = if payload.len() >= 25 {
-        f64::from_bits(u64::from_be_bytes(
-            payload[17..25].try_into().expect("slice length"),
-        ))
-    } else {
-        0.0
+    let Some(primary) = descriptor.signed_release_reference.as_ref() else {
+        bail!("additional signatures without a signed release reference to join");
     };
-    let (sheen, placement) = if payload.len() >= 34 {
-        (
-            f64::from_bits(u64::from_be_bytes(
-                payload[25..33].try_into().expect("slice length"),
-            )),
-            record_core::VariPitchPlacement::from_wire_code(payload[33])?,
-        )
-    } else {
-        (0.0, record_core::VariPitchPlacement::Even)
-    };
-    let fire = if payload.len() >= 42 {
-        f64::from_bits(u64::from_be_bytes(
-            payload[34..42].try_into().expect("slice length"),
-        ))
-    } else {
-        0.0
-    };
-    let tuning = if payload.len() == 90 {
-        let field = |at: usize| {
-            f64::from_bits(u64::from_be_bytes(
-                payload[at..at + 8].try_into().expect("slice length"),
-            ))
-        };
-        record_core::VariPitchTuning {
-            wave_one_cycles: field(42),
-            wave_two_cycles: field(50),
-            wave_balance: field(58),
-            dither_frequency: field(66),
-            aura_width: field(74),
-            fire_cycles: field(82),
+    let mut seen = vec![primary.key_id.as_slice()];
+    for reference in &descriptor.additional_signatures {
+        reference.validate()?;
+        if reference.release_commitment_sha256 != primary.release_commitment_sha256 {
+            bail!("every signature on a release must be over the same commitment");
         }
-    } else {
-        record_core::VariPitchTuning::default()
-    };
-    let family = SpiralFamily::VariPitch {
-        depth,
-        seed,
-        definition,
-        sheen,
-        placement,
-        fire,
-        tuning,
-    };
-    family.validate()?;
-    Ok(family)
-}
-
-/// One segment's payload, from as much of the stream as is in hand.
-///
-/// This scan runs before a reader has the rest of the stream, on the bands that
-/// carry the front of it. It therefore checks no CRC, no segment count and no
-/// completeness.
-fn segment_from_partial_stream(bytes: &[u8], wanted: u8) -> Option<&[u8]> {
-    if bytes.len() < RECORD_DESCRIPTOR_PREFIX_LENGTH
-        || bytes.get(0..4) != Some(RECORD_DESCRIPTOR_MAGIC.as_slice())
-    {
-        return None;
-    }
-    let payload_len = u16::from_be_bytes([bytes[5], bytes[6]]) as usize;
-    if payload_len < RECORD_DESCRIPTOR_PREFIX_LENGTH {
-        return None;
-    }
-    let limit = bytes.len().min(payload_len);
-    let body = bytes.get(RECORD_DESCRIPTOR_PREFIX_LENGTH..limit)?;
-    let mut offset = 0usize;
-
-    while offset + 3 <= body.len() {
-        let kind = body[offset];
-        let length = u16::from_be_bytes([body[offset + 1], body[offset + 2]]) as usize;
-        let start = offset + 3;
-        let end = start.checked_add(length)?;
-        if end > body.len() {
-            return None;
+        if seen.contains(&reference.key_id.as_slice()) {
+            bail!("the same key has signed this release twice");
         }
-        if kind == wanted {
-            return Some(&body[start..end]);
-        }
-        offset = end;
-    }
-
-    None
-}
-
-/// Decodes `byte_length` bytes from `indices` along a 6-bit 2-2-2 RGB-LSB
-/// groove band (lead-in, silent groove, or run-out trailer).
-pub fn metadata_bytes_from_rgba(
-    rgba: &[u8],
-    indices: &[usize],
-    byte_length: usize,
-    label: &str,
-) -> Result<Vec<u8>> {
-    let pixel_count = metadata_pixel_count_for_byte_length(byte_length);
-    if indices.len() < pixel_count {
-        bail!("{label} spiral capacity is too small");
-    }
-
-    let bits = METADATA_BITS_PER_PIXEL;
-    let mut bytes = Vec::with_capacity(byte_length);
-    let mut acc = 0u32;
-    let mut acc_bits = 0u32;
-
-    for &pixel_index in indices.iter().take(pixel_count) {
-        let rgba_index = pixel_index
-            .checked_mul(4)
-            .context("metadata RGBA index overflow")?;
-        if rgba_index + 3 >= rgba.len() {
-            bail!("{label} spiral pixel index is outside RGBA buffer");
-        }
-
-        if rgba[rgba_index + 3] == 0 {
-            bail!("{label} spiral pixel is empty");
-        }
-        let level = metadata_level_from_rgb(
-            rgba[rgba_index],
-            rgba[rgba_index + 1],
-            rgba[rgba_index + 2],
-        );
-
-        acc = (acc << bits) | level;
-        acc_bits += bits;
-        while acc_bits >= 8 && bytes.len() < byte_length {
-            bytes.push((acc >> (acc_bits - 8)) as u8);
-            acc_bits -= 8;
-            acc &= (1 << acc_bits) - 1;
-        }
-    }
-
-    if bytes.len() < byte_length {
-        bail!("{label} spiral did not yield {byte_length} bytes");
-    }
-    Ok(bytes)
-}
-
-pub fn record_profile_code(record_profile: &str) -> Result<u8> {
-    match record_profile {
-        RECORD_PROFILE_SINGLE45 => Ok(RECORD_PROFILE_SINGLE45_CODE),
-        RECORD_PROFILE_LP => Ok(RECORD_PROFILE_LP_CODE),
-        RECORD_PROFILE_TEN => Ok(RECORD_PROFILE_TEN_CODE),
-        RECORD_PROFILE_SINGLE45_VINTAGE => Ok(RECORD_PROFILE_SINGLE45_VINTAGE_CODE),
-        other => bail!("unsupported canonical record profile {other}"),
-    }
-}
-
-pub fn record_profile_from_code(code: u8) -> Result<String> {
-    match code {
-        RECORD_PROFILE_SINGLE45_CODE => Ok(RECORD_PROFILE_SINGLE45.to_string()),
-        RECORD_PROFILE_LP_CODE => Ok(RECORD_PROFILE_LP.to_string()),
-        RECORD_PROFILE_TEN_CODE => Ok(RECORD_PROFILE_TEN.to_string()),
-        RECORD_PROFILE_SINGLE45_VINTAGE_CODE => Ok(RECORD_PROFILE_SINGLE45_VINTAGE.to_string()),
-        other => bail!("unknown record profile code {other}"),
-    }
-}
-
-pub fn payload_encoding_code(payload_encoding: &str) -> Result<u8> {
-    match payload_encoding {
-        PAYLOAD_ENCODING_RGB => Ok(PAYLOAD_ENCODING_RGB_CODE),
-        PAYLOAD_ENCODING_TONED_V1 => Ok(PAYLOAD_ENCODING_TONED_V1_CODE),
-        PAYLOAD_ENCODING_TONED_V3 => Ok(PAYLOAD_ENCODING_TONED_V3_CODE),
-        other => bail!("unsupported canonical payload encoding {other}"),
-    }
-}
-
-pub fn payload_encoding_from_code(code: u8) -> Result<String> {
-    match code {
-        PAYLOAD_ENCODING_RGB_CODE => Ok(PAYLOAD_ENCODING_RGB.to_string()),
-        PAYLOAD_ENCODING_TONED_V1_CODE => Ok(PAYLOAD_ENCODING_TONED_V1.to_string()),
-        PAYLOAD_ENCODING_TONED_V3_CODE => Ok(PAYLOAD_ENCODING_TONED_V3.to_string()),
-        other => bail!("unknown payload encoding code {other}"),
-    }
-}
-
-const RELEASE_ID_TAGGED_PREFIX: &str = "rel_";
-const RELEASE_ID_ULID_TEXT_LENGTH: usize = 26;
-const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-/// Parse a canonical `rel_`-tagged ULID string into its 16 raw bytes.
-pub fn release_id_to_bytes(text: &str) -> Result<[u8; RELEASE_ID_LENGTH]> {
-    let ulid_text = text
-        .strip_prefix(RELEASE_ID_TAGGED_PREFIX)
-        .context("release ID is missing the rel_ prefix")?;
-    if ulid_text.len() != RELEASE_ID_ULID_TEXT_LENGTH {
-        bail!("release ID must be 26 Crockford Base32 characters");
-    }
-
-    let mut bits: u128 = 0;
-    for (index, byte) in ulid_text.bytes().enumerate() {
-        let upper = byte.to_ascii_uppercase();
-        let digit = CROCKFORD_BASE32
-            .iter()
-            .position(|&candidate| candidate == upper)
-            .context("release ID contains a non-canonical Crockford Base32 character")?;
-
-        // A textual ULID contains 130 encoded bits but the value is only
-        // 128 bits. Therefore the first Crockford digit may contain only the
-        // low two bits (0..=7). Rejecting larger values prevents silent u128
-        // truncation and ensures one canonical text representation per value.
-        if index == 0 && digit > 7 {
-            bail!("release ID exceeds the 128-bit ULID range");
-        }
-
-        bits = (bits << 5) | digit as u128;
-    }
-    Ok(bits.to_be_bytes())
-}
-
-/// Format 16 raw release ULID bytes back into the canonical `rel_`-tagged
-/// display string.
-pub fn release_id_to_text(bytes: [u8; RELEASE_ID_LENGTH]) -> String {
-    let mut value = u128::from_be_bytes(bytes);
-    let mut chars = [b'0'; RELEASE_ID_ULID_TEXT_LENGTH];
-    for index in (0..RELEASE_ID_ULID_TEXT_LENGTH).rev() {
-        chars[index] = CROCKFORD_BASE32[(value & 0x1f) as usize];
-        value >>= 5;
-    }
-    let mut text =
-        String::with_capacity(RELEASE_ID_TAGGED_PREFIX.len() + RELEASE_ID_ULID_TEXT_LENGTH);
-    text.push_str(RELEASE_ID_TAGGED_PREFIX);
-    text.push_str(std::str::from_utf8(&chars).expect("Crockford Base32 alphabet is ASCII"));
-    text
-}
-
-pub fn decode_descriptor_prefix(bytes: &[u8]) -> Result<DescriptorPrefix> {
-    if bytes.len() < RECORD_DESCRIPTOR_PREFIX_LENGTH {
-        bail!("record descriptor payload too short");
-    }
-    if &bytes[..4] != RECORD_DESCRIPTOR_MAGIC {
-        bail!("record descriptor magic mismatch");
-    }
-
-    let version = bytes[4];
-    let payload_len = u16::from_be_bytes(bytes[5..7].try_into().expect("slice length")) as usize;
-    let segment_count = u16::from_be_bytes(bytes[7..9].try_into().expect("slice length")) as usize;
-    let segment_stream_len =
-        u16::from_be_bytes(bytes[9..11].try_into().expect("slice length")) as usize;
-    let b_value_bits = u64::from_be_bytes(bytes[11..19].try_into().expect("slice length"));
-    let cut_inner_radius = u16::from_be_bytes(bytes[19..21].try_into().expect("slice length"));
-    let silent_groove_b_value_bits =
-        u64::from_be_bytes(bytes[21..29].try_into().expect("slice length"));
-
-    if payload_len < RECORD_DESCRIPTOR_PREFIX_LENGTH || payload_len > bytes.len() {
-        bail!("record descriptor payload length is invalid");
-    }
-
-    Ok(DescriptorPrefix {
-        version,
-        payload_len,
-        segment_count,
-        segment_stream_len,
-        b_value_bits,
-        cut_inner_radius,
-        silent_groove_b_value_bits,
-    })
-}
-
-pub fn validate_tone_span(span: &ToneSpanDescriptor, index: usize) -> Result<()> {
-    if span.byte_length == 0 {
-        bail!("tone span {index} byte length must be greater than zero");
-    }
-    if !(TONED_MIN_BITS_PER_PIXEL..=TONED_MAX_BITS_PER_PIXEL).contains(&span.bits_per_pixel) {
-        bail!(
-            "tone span {index} bits per pixel must be between {} and {}",
-            TONED_MIN_BITS_PER_PIXEL,
-            TONED_MAX_BITS_PER_PIXEL
-        );
+        seen.push(reference.key_id.as_slice());
     }
     Ok(())
 }
 
-pub fn resolve_tone_spans(
-    spans: &[ToneSpanDescriptor],
-    expected_byte_length: Option<usize>,
-) -> Result<Vec<ResolvedToneSpan>> {
-    if spans.is_empty() {
-        bail!("toned-v1 carrier map must contain at least one span");
+pub fn validate_deferred_group(descriptor: &RecordDescriptor) -> Result<()> {
+    if !descriptor.press_isrcs.is_empty() && !descriptor.isrcs.is_empty() {
+        bail!("record cannot carry both press-time ISRCs in tag 0x02 and deferred ISRCs in tag 0x11");
     }
-    if spans.len() > TONED_MAX_SPAN_COUNT {
-        bail!("tone span count exceeds u16 range");
+    if descriptor.press_upc.is_some() && descriptor.upc.is_some() {
+        bail!("record cannot carry both a press-time barcode in tag 0x02 and a deferred barcode in tag 0x11");
     }
-
-    let mut byte_offset = 0usize;
-    let mut pixel_offset = 0usize;
-    let mut resolved = Vec::with_capacity(spans.len());
-
-    for (index, span) in spans.iter().enumerate() {
-        validate_tone_span(span, index)?;
-        let bit_length = span
-            .byte_length
-            .checked_mul(8)
-            .context("tone span bit length overflow")?;
-        let pixel_count = bit_length.div_ceil(usize::from(span.bits_per_pixel));
-
-        resolved.push(ResolvedToneSpan {
-            index,
-            byte_offset,
-            byte_length: span.byte_length,
-            pixel_offset,
-            pixel_count,
-            base: span.base,
-            luma_tolerance: span.luma_tolerance,
-            bits_per_pixel: span.bits_per_pixel,
-            ordering: span.ordering,
-        });
-
-        byte_offset = byte_offset
-            .checked_add(span.byte_length)
-            .context("tone span total byte length overflow")?;
-        pixel_offset = pixel_offset
-            .checked_add(pixel_count)
-            .context("tone span total pixel count overflow")?;
+    let present = descriptor.chain_anchor.is_some()
+        || !descriptor.isrcs.is_empty()
+        || descriptor.upc.is_some();
+    match (present, descriptor.deferred_attestation.as_ref()) {
+        (true, None) => bail!(
+            "a record carrying a chain anchor, a deferred ISRC, or a deferred barcode must carry \
+             the deferred attestation that signs them"
+        ),
+        (false, Some(_)) => bail!("deferred attestation with nothing deferred to sign"),
+        _ => Ok(()),
     }
-
-    if let Some(expected) = expected_byte_length {
-        if byte_offset != expected {
-            bail!("tone spans cover {byte_offset} bytes, expected {expected}");
-        }
-    }
-
-    Ok(resolved)
 }
 
-pub fn toned_pixel_count(
-    spans: &[ToneSpanDescriptor],
-    expected_byte_length: Option<usize>,
-) -> Result<usize> {
-    Ok(resolve_tone_spans(spans, expected_byte_length)?
-        .last()
-        .map(|span| span.pixel_offset + span.pixel_count)
-        .unwrap_or(0))
-}
-
-pub fn encode_toned_carrier_map(
-    spans: &[ToneSpanDescriptor],
-    expected_byte_length: Option<usize>,
-) -> Result<Vec<u8>> {
-    resolve_tone_spans(spans, expected_byte_length)?;
-
-    let mut out = Vec::new();
-    out.push(TONED_CARRIER_MAP_VERSION);
-    out.extend_from_slice(
-        &u16::try_from(spans.len())
-            .context("tone span count exceeds u16")?
-            .to_be_bytes(),
-    );
-
-    for span in spans {
-        push_varuint(
-            &mut out,
-            u64::try_from(span.byte_length).context("tone span byte length exceeds u64")?,
-        );
-        out.extend_from_slice(&span.base);
-        out.push(span.luma_tolerance);
-        out.push(span.bits_per_pixel);
-        out.push(span.ordering.wire_code());
-    }
-
-    Ok(out)
-}
-
-pub fn decode_toned_carrier_map(
-    bytes: &[u8],
-    expected_byte_length: Option<usize>,
-) -> Result<Vec<ToneSpanDescriptor>> {
-    let mut cursor = ByteCursor::new(bytes);
-    let version = cursor.read_u8("toned carrier map version")?;
-    if version != TONED_CARRIER_MAP_VERSION {
-        bail!("unsupported toned carrier map version {version}");
-    }
-
-    let count = usize::from(cursor.read_u16be("tone span count")?);
-    if count == 0 {
-        bail!("toned-v1 carrier map must contain at least one span");
-    }
-
-    let mut spans = Vec::with_capacity(count);
-    for index in 0..count {
-        let byte_length = usize::try_from(cursor.read_varuint("tone span byte length")?)
-            .context("tone span byte length exceeds usize")?;
-        let base = [
-            cursor.read_u8("tone span base red")?,
-            cursor.read_u8("tone span base green")?,
-            cursor.read_u8("tone span base blue")?,
-        ];
-        let luma_tolerance = cursor.read_u8("tone span luma tolerance")?;
-        let bits_per_pixel = cursor.read_u8("tone span bits per pixel")?;
-        let ordering = ToneOrdering::from_wire_code(cursor.read_u8("tone span ordering")?)?;
-
-        let span = ToneSpanDescriptor {
-            byte_length,
-            base,
-            luma_tolerance,
-            bits_per_pixel,
-            ordering,
-        };
-        validate_tone_span(&span, index)?;
-        spans.push(span);
-    }
-
-    if cursor.remaining() != 0 {
-        bail!(
-            "toned carrier map contains {} trailing bytes",
-            cursor.remaining()
-        );
-    }
-
-    resolve_tone_spans(&spans, expected_byte_length)?;
-    Ok(spans)
-}
-
-/// Wire descriptor carried by [`SEGMENT_TONE_FIELD_MAP`] (segment 42) for
-/// `toned-v3` continuous background field grooves.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToneFieldDescriptor {
-    pub grid_size: u8,
-    pub bits_per_pixel: u8,
-    pub feedback_q8: u8,
-    pub gap_lightness_q8: u8,
-    #[serde(default)]
-    pub raw_8bit_cells: bool,
-    pub cells: Vec<[u8; 3]>,
-    #[serde(default)]
-    pub gap_switch_offsets: Vec<usize>,
-}
+// ---------------------------------------------------------------------------
+// ToneField Wire Coding (Planar Clamped-Gradient Prefix Coder — Zero Brotli!)
+// ---------------------------------------------------------------------------
 
 pub fn tone_field_from_map(map: &ToneFieldDescriptor) -> bytes2rgb::ToneField {
     bytes2rgb::ToneField {
@@ -2579,35 +1859,21 @@ pub fn encode_tone_field_map(
         }
         raw
     } else {
-        // 5-bit quantized scanline delta coding + Brotli compression (~500-650 B for 32x32)
-        let mut deltas = Vec::with_capacity(field.cells.len() * 3);
-        let mut prev = [0u8; 3];
-        for &c in &field.cells {
-            for ch in 0..3 {
-                let q = bytes2rgb::quantize_5bit(c[ch]);
-                deltas.push(q.wrapping_sub(prev[ch]) & 31);
-                prev[ch] = q;
-            }
-        }
-        let mut compressed = Vec::new();
-        {
-            use std::io::Write;
-            let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 6, 20);
-            writer
-                .write_all(&deltas)
-                .context("failed to Brotli-compress tone field grid")?;
-        }
-        compressed
+        bytes2rgb::pack_q5_cells_delta(field.grid_size, &field.cells)?
     };
-    push_varuint(&mut out, cell_bytes.len() as u64);
+    encode_varuint(&mut out, cell_bytes.len() as u64);
     out.extend_from_slice(&cell_bytes);
 
-    push_varuint(&mut out, field.gap_switch_offsets.len() as u64);
+    // Delta-coded strictly ascending gap switch offsets!
+    encode_varuint(&mut out, field.gap_switch_offsets.len() as u64);
+    let mut prev = 0usize;
     for &offset in &field.gap_switch_offsets {
-        push_varuint(
-            &mut out,
-            u64::try_from(offset).context("tone field gap switch offset exceeds u64")?,
-        );
+        let delta = offset
+            .checked_sub(prev)
+            .filter(|&d| d > 0)
+            .context("tone field gap switch offsets must be strictly increasing")?;
+        encode_varuint(&mut out, delta as u64);
+        prev = offset;
     }
     Ok(out)
 }
@@ -2630,16 +1896,14 @@ pub fn decode_tone_field_map(
         bail!("tone field map carries unknown flags 0x{flags:02x}");
     }
     let raw_8bit_cells = (flags & TONE_FIELD_FLAG_RAW_8BIT) != 0;
-    if !(bytes2rgb::TONE_FIELD_MIN_GRID..=bytes2rgb::TONE_FIELD_MAX_GRID)
-        .contains(&grid_size)
-    {
+    if !(bytes2rgb::TONE_FIELD_MIN_GRID..=bytes2rgb::TONE_FIELD_MAX_GRID).contains(&grid_size) {
         bail!("tone field grid_size {grid_size} is out of range");
     }
     let cell_count = usize::from(grid_size) * usize::from(grid_size);
     let expected_raw_len = cell_count * 3;
     let payload_len = usize::try_from(cursor.read_varuint("tone field cell byte length")?)
         .context("tone field cell length exceeds usize")?;
-    let cell_payload = cursor.read_slice(payload_len, "tone field cells")?;
+    let cell_payload = cursor.read_bytes(payload_len, "tone field cells")?;
 
     let cells = if raw_8bit_cells {
         if cell_payload.len() != expected_raw_len {
@@ -2653,34 +1917,7 @@ pub fn decode_tone_field_map(
             .map(|c| [c[0], c[1], c[2]])
             .collect()
     } else {
-        use std::io::Read;
-        let mut decompressed = Vec::with_capacity(expected_raw_len);
-        let mut reader = brotli::Decompressor::new(cell_payload, 4096)
-            .take((expected_raw_len + 1) as u64);
-        reader
-            .read_to_end(&mut decompressed)
-            .context("failed to decompress Brotli tone field grid")?;
-        if decompressed.len() != expected_raw_len {
-            bail!(
-                "decompressed tone field has {} bytes, expected {expected_raw_len}",
-                decompressed.len()
-            );
-        }
-        let mut cells = Vec::with_capacity(cell_count);
-        let mut prev = [0u8; 3];
-        for chunk in decompressed.chunks_exact(3) {
-            let mut rgb = [0u8; 3];
-            for ch in 0..3 {
-                if chunk[ch] > 31 {
-                    bail!("tone field 5-bit delta {} exceeds 31", chunk[ch]);
-                }
-                let q = prev[ch].wrapping_add(chunk[ch]) & 31;
-                prev[ch] = q;
-                rgb[ch] = bytes2rgb::dequantize_5bit(q);
-            }
-            cells.push(rgb);
-        }
-        cells
+        bytes2rgb::unpack_q5_cells_delta(grid_size, cell_payload)?
     };
 
     let switch_count = usize::try_from(cursor.read_varuint("tone field gap switch count")?)
@@ -2689,10 +1926,17 @@ pub fn decode_tone_field_map(
         bail!("tone field gap switch count {switch_count} exceeds limit");
     }
     let mut gap_switch_offsets = Vec::with_capacity(switch_count);
+    let mut acc = 0usize;
     for _ in 0..switch_count {
-        let offset = usize::try_from(cursor.read_varuint("tone field gap switch offset")?)
-            .context("tone field gap switch offset exceeds usize")?;
-        gap_switch_offsets.push(offset);
+        let delta = usize::try_from(cursor.read_varuint("tone field gap switch delta")?)
+            .context("tone field gap switch delta exceeds usize")?;
+        if delta == 0 {
+            bail!("tone field gap switch delta must be non-zero");
+        }
+        acc = acc
+            .checked_add(delta)
+            .context("tone field gap switch offset overflow")?;
+        gap_switch_offsets.push(acc);
     }
     if cursor.remaining() != 0 {
         bail!(
@@ -2714,471 +1958,1226 @@ pub fn decode_tone_field_map(
     Ok(field)
 }
 
-fn push_varuint(out: &mut Vec<u8>, mut value: u64) {
-    loop {
-        let mut byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value != 0 {
-            byte |= 0x80;
+// ---------------------------------------------------------------------------
+// Fixed-Point Spiral Modulation Wire Coding (Tag 0x03 — Zero Wire Floats!)
+// ---------------------------------------------------------------------------
+
+pub fn canonicalize_spiral_family(family: &SpiralFamily) -> Result<SpiralFamily> {
+    match encode_spiral_modulation(family)? {
+        None => Ok(SpiralFamily::Archimedean),
+        Some(bytes) => decode_spiral_modulation(&bytes),
+    }
+}
+
+pub fn encode_spiral_modulation(family: &SpiralFamily) -> Result<Option<Vec<u8>>> {
+    family.validate()?;
+    match family {
+        SpiralFamily::Archimedean => Ok(None),
+        SpiralFamily::VariPitch {
+            depth,
+            seed,
+            definition,
+            sheen,
+            placement,
+            fire,
+            tuning,
+        } => {
+            let to_u16_q16 = |v: f64| -> u16 {
+                (v * (Q16_ONE as f64)).round().clamp(0.0, u16::MAX as f64) as u16
+            };
+            let to_u16_q8 =
+                |v: f64| -> u16 { (v * 256.0).round().clamp(1.0, u16::MAX as f64) as u16 };
+            let mut out = Vec::with_capacity(30);
+            out.push(SPIRAL_FAMILY_VARI_PITCH_CODE);
+            out.extend_from_slice(&to_u16_q16(*depth).to_be_bytes());
+            out.extend_from_slice(&seed.to_be_bytes());
+            out.extend_from_slice(&to_u16_q16(*definition).to_be_bytes());
+            out.extend_from_slice(&to_u16_q16(*sheen).to_be_bytes());
+            out.push(placement.wire_code());
+            out.extend_from_slice(&to_u16_q16(*fire).to_be_bytes());
+            out.extend_from_slice(&to_u16_q8(tuning.wave_one_cycles).to_be_bytes());
+            out.extend_from_slice(&to_u16_q8(tuning.wave_two_cycles).to_be_bytes());
+            out.extend_from_slice(&to_u16_q16(tuning.wave_balance).to_be_bytes());
+            out.extend_from_slice(
+                &(tuning.dither_frequency.round().clamp(1.0, 10_000.0) as u16).to_be_bytes(),
+            );
+            out.extend_from_slice(&to_u16_q16(tuning.aura_width).to_be_bytes());
+            out.extend_from_slice(&to_u16_q8(tuning.fire_cycles).to_be_bytes());
+            Ok(Some(out))
         }
-        out.push(byte);
-        if value == 0 {
-            break;
+        SpiralFamily::LoudnessVariPitch { depth, contour } => {
+            let depth_q16 = (*depth * (Q16_ONE as f64)).round().clamp(1.0, 29_491.0) as u16;
+            let turn_count =
+                u16::try_from(contour.len()).context("loudness contour exceeds u16")?;
+            let mut out = Vec::with_capacity(5 + contour.len().div_ceil(2));
+            out.push(SPIRAL_FAMILY_LOUDNESS_VARI_PITCH_CODE);
+            out.extend_from_slice(&depth_q16.to_be_bytes());
+            out.extend_from_slice(&turn_count.to_be_bytes());
+            for pair in contour.chunks(2) {
+                let hi = pair[0] & 0x0F;
+                let lo = if pair.len() == 2 { pair[1] & 0x0F } else { 0 };
+                out.push((hi << 4) | lo);
+            }
+            Ok(Some(out))
         }
     }
 }
 
-pub fn decode_signed_release_reference(bytes: &[u8]) -> Result<SignedReleaseReference> {
-    let mut cursor = ByteCursor::new(bytes);
+pub fn decode_spiral_modulation(payload: &[u8]) -> Result<SpiralFamily> {
+    ensure!(!payload.is_empty(), "empty spiral modulation tag");
+    match payload[0] {
+        SPIRAL_FAMILY_VARI_PITCH_CODE => {
+            ensure!(
+                payload.len() == 30,
+                "VariPitch tag payload must be 30 bytes, got {}",
+                payload.len()
+            );
+            let u16_at = |at: usize| u16::from_be_bytes([payload[at], payload[at + 1]]);
+            let from_q16 = |at: usize| f64::from(u16_at(at)) / (Q16_ONE as f64);
+            let from_q8 = |at: usize| f64::from(u16_at(at)) / 256.0;
+            let depth = from_q16(1);
+            let seed = u64::from_be_bytes(payload[3..11].try_into().unwrap());
+            let definition = from_q16(11);
+            let sheen = from_q16(13);
+            let placement = VariPitchPlacement::from_wire_code(payload[15])?;
+            let fire = from_q16(16);
+            let tuning = VariPitchTuning {
+                wave_one_cycles: from_q8(18),
+                wave_two_cycles: from_q8(20),
+                wave_balance: from_q16(22),
+                dither_frequency: f64::from(u16_at(24)),
+                aura_width: from_q16(26),
+                fire_cycles: from_q8(28),
+            };
+            let family = SpiralFamily::VariPitch {
+                depth,
+                seed,
+                definition,
+                sheen,
+                placement,
+                fire,
+                tuning,
+            };
+            family.validate()?;
+            Ok(family)
+        }
+        SPIRAL_FAMILY_LOUDNESS_VARI_PITCH_CODE => {
+            ensure!(payload.len() >= 5, "LoudnessVariPitch tag is truncated");
+            let depth = f64::from(u16::from_be_bytes([payload[1], payload[2]])) / (Q16_ONE as f64);
+            let turn_count = usize::from(u16::from_be_bytes([payload[3], payload[4]]));
+            ensure!(
+                turn_count > 0 && turn_count <= 2_048,
+                "LoudnessVariPitch turn_count {turn_count} out of bounds"
+            );
+            let expected_packed = turn_count.div_ceil(2);
+            ensure!(
+                payload.len() == 5 + expected_packed,
+                "LoudnessVariPitch nibble length mismatch"
+            );
+            let mut contour = Vec::with_capacity(turn_count);
+            for i in 0..turn_count {
+                let b = payload[5 + (i >> 1)];
+                let nib = if (i & 1) == 0 { b >> 4 } else { b & 0x0F };
+                contour.push(nib);
+            }
+            if (turn_count & 1) == 1 && (payload[5 + expected_packed - 1] & 0x0F) != 0 {
+                bail!("non-zero trailing nibble in LoudnessVariPitch contour");
+            }
+            let family = SpiralFamily::LoudnessVariPitch { depth, contour };
+            family.validate()?;
+            Ok(family)
+        }
+        other => bail!("unsupported spiral modulation code {other}"),
+    }
+}
 
-    let version = cursor.read_u8("signed release reference version")?;
-    let release_commitment_sha256 = cursor
-        .read_bytes(
-            SIGNED_RELEASE_REFERENCE_HASH_LENGTH,
-            "release commitment SHA-256",
-        )?
-        .try_into()
-        .expect("length checked");
-    let key_id_len = cursor.read_u16be("signature key ID length")? as usize;
-    let key_id = cursor.read_bytes(key_id_len, "signature key ID")?.to_vec();
-    let signature = cursor
-        .read_bytes(SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH, "signature")?
-        .to_vec();
+// ---------------------------------------------------------------------------
+// Canonical WVR1 Core & Trailer Tag Builders + Commitments
+// ---------------------------------------------------------------------------
 
-    if cursor.remaining() != 0 {
+fn push_tlv(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
+    out.push(tag);
+    encode_varuint(out, payload.len() as u64);
+    out.extend_from_slice(payload);
+}
+
+fn push_var_str(out: &mut Vec<u8>, s: &str, label: &str) -> Result<()> {
+    if s.is_empty() {
+        bail!("record descriptor {label} must not be empty");
+    }
+    if s.chars().any(char::is_control) {
+        bail!("record descriptor {label} contains control characters");
+    }
+    encode_varuint(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+    Ok(())
+}
+
+/// Encodes immutable `WVR1` core tags `0x01..=0x06` (excluding `0x07`
+/// `PressAttestation` and `core_crc32`). Used directly for both wire encoding
+/// and [`signed_descriptor_identity_bytes`].
+fn encode_immutable_core_tags_01_to_06(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
+    let mut core = Vec::with_capacity(256);
+
+    // 0x01 ReleaseIdentity
+    {
+        let mut flags = 0u8;
+        if descriptor.release_id.is_some() {
+            flags |= 1 << 0;
+        }
+        if descriptor.created_at.is_some() {
+            flags |= 1 << 1;
+        }
+        let explicit_speed = descriptor.playback_speed.or_else(|| {
+            descriptor.playback_rpm_centi.map(|c| match c {
+                4500 => PlaybackSpeed::Rpm45,
+                3333 => PlaybackSpeed::Rpm33Third,
+                7826 | 7800 => PlaybackSpeed::Rpm78,
+                other => PlaybackSpeed::CustomMilliRpm(u32::from(other) * 10),
+            })
+        });
+        if explicit_speed.is_some() {
+            flags |= 1 << 2;
+        }
+        if let Some(ch) = descriptor.centre_hole {
+            if ch != CentreHoleKind::SmallSpindle {
+                flags |= 1 << 3;
+            }
+        }
+        if descriptor.side_topology.is_some() {
+            flags |= 1 << 4;
+        }
+        if descriptor
+            .matrix_number
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+        {
+            flags |= 1 << 5;
+        }
+        if descriptor.run_out_tone.is_some() {
+            flags |= 1 << 6;
+        }
+        if descriptor.silent_groove.is_some() {
+            flags |= 1 << 7;
+        }
+
+        if flags != 0 {
+            let mut p = Vec::with_capacity(48);
+            p.push(flags);
+            if let Some(rid) = descriptor.release_id {
+                p.extend_from_slice(&rid);
+            }
+            if let Some(ts) = descriptor.created_at {
+                encode_varuint(&mut p, ts);
+            }
+            if let Some(speed) = explicit_speed {
+                p.push(speed.wire_code());
+                if let PlaybackSpeed::CustomMilliRpm(m) = speed {
+                    ensure!(m > 0, "custom milli-RPM must be positive");
+                    p.extend_from_slice(&m.to_be_bytes());
+                }
+            }
+            if let Some(ch) = descriptor.centre_hole {
+                if ch != CentreHoleKind::SmallSpindle {
+                    p.push(ch.wire_code());
+                }
+            }
+            if let Some(topo) = &descriptor.side_topology {
+                let tb = encode_side_topology(topo)?;
+                encode_varuint(&mut p, tb.len() as u64);
+                p.extend_from_slice(&tb);
+            }
+            if let Some(matrix) = descriptor.matrix_number.as_deref().filter(|s| !s.is_empty()) {
+                ensure!(matrix.len() <= 256, "matrix number exceeds 256 bytes");
+                push_var_str(&mut p, matrix, "matrix number")?;
+            }
+            if let Some(rgb) = descriptor.run_out_tone {
+                p.extend_from_slice(&rgb);
+            }
+            if let Some(sg) = &descriptor.silent_groove {
+                let sgb = encode_silent_groove_extent(sg)?;
+                encode_varuint(&mut p, sgb.len() as u64);
+                p.extend_from_slice(&sgb);
+            }
+            push_tlv(&mut core, TAG_RELEASE_IDENTITY, &p);
+        }
+    }
+
+    // 0x02 Credits
+    {
+        fn opt_str(o: &Option<String>) -> Option<&str> {
+            o.as_deref().filter(|s| !s.is_empty())
+        }
+        let title = opt_str(&descriptor.title);
+        let artist = opt_str(&descriptor.artist);
+        let label = opt_str(&descriptor.label);
+        let catalog = opt_str(&descriptor.catalog_number);
+        let c_year = descriptor.copyright_year;
+        let c_holder = opt_str(&descriptor.copyright_holder);
+        let comp = descriptor.composition_copyright.as_ref();
+        let art_credit = opt_str(&descriptor.artwork_credit);
+        let url = opt_str(&descriptor.canonical_url);
+        let lic = opt_str(&descriptor.license);
+        let has_tc = !descriptor.track_credits.is_empty();
+        let has_press_isrcs = !descriptor.press_isrcs.is_empty();
+        let press_upc = opt_str(&descriptor.press_upc);
+        let rel_date = opt_str(&descriptor.release_date);
+        let has_iswcs = !descriptor.iswcs.is_empty();
+        let genre = opt_str(&descriptor.genre);
+        let language = opt_str(&descriptor.language);
+        let has_editorial =
+            descriptor.content_advisory.is_some() || genre.is_some() || language.is_some();
+
+        let mut mask = 0u16;
+        if title.is_some() {
+            mask |= 1 << 0;
+        }
+        if artist.is_some() {
+            mask |= 1 << 1;
+        }
+        if label.is_some() {
+            mask |= 1 << 2;
+        }
+        if catalog.is_some() {
+            mask |= 1 << 3;
+        }
+        if c_year.is_some() {
+            mask |= 1 << 4;
+        }
+        if c_holder.is_some() {
+            mask |= 1 << 5;
+        }
+        if comp.is_some() {
+            mask |= 1 << 6;
+        }
+        if art_credit.is_some() {
+            mask |= 1 << 7;
+        }
+        if url.is_some() {
+            mask |= 1 << 8;
+        }
+        if lic.is_some() {
+            mask |= 1 << 9;
+        }
+        if has_tc {
+            mask |= 1 << 10;
+        }
+        if has_press_isrcs {
+            mask |= 1 << 11;
+        }
+        if press_upc.is_some() {
+            mask |= 1 << 12;
+        }
+        if rel_date.is_some() {
+            mask |= 1 << 13;
+        }
+        if has_iswcs {
+            mask |= 1 << 14;
+        }
+        if has_editorial {
+            mask |= 1 << 15;
+        }
+
+        if mask != 0 {
+            let mut p = Vec::with_capacity(96);
+            p.extend_from_slice(&mask.to_be_bytes());
+            if let Some(s) = title {
+                push_var_str(&mut p, s, "title")?;
+            }
+            if let Some(s) = artist {
+                push_var_str(&mut p, s, "artist")?;
+            }
+            if let Some(s) = label {
+                push_var_str(&mut p, s, "label")?;
+            }
+            if let Some(s) = catalog {
+                push_var_str(&mut p, s, "catalog number")?;
+            }
+            if let Some(y) = c_year {
+                p.extend_from_slice(&y.to_be_bytes());
+            }
+            if let Some(s) = c_holder {
+                push_var_str(&mut p, s, "copyright holder")?;
+            }
+            if let Some(cc) = comp {
+                let ccb = encode_composition_copyright(cc)?;
+                encode_varuint(&mut p, ccb.len() as u64);
+                p.extend_from_slice(&ccb);
+            }
+            if let Some(s) = art_credit {
+                push_var_str(&mut p, s, "artwork credit")?;
+            }
+            if let Some(s) = url {
+                push_var_str(&mut p, s, "canonical URL")?;
+            }
+            if let Some(s) = lic {
+                push_var_str(&mut p, s, "license")?;
+            }
+            if has_tc {
+                let tcb = encode_track_credits(&descriptor.track_credits)?;
+                encode_varuint(&mut p, tcb.len() as u64);
+                p.extend_from_slice(&tcb);
+            }
+            if has_press_isrcs {
+                let ib = encode_isrc_segment(&descriptor.press_isrcs)?;
+                encode_varuint(&mut p, ib.len() as u64);
+                p.extend_from_slice(&ib);
+            }
+            if let Some(u) = press_upc {
+                let norm = normalize_upc(u)?;
+                push_var_str(&mut p, &norm, "press barcode")?;
+            }
+            if let Some(rd) = rel_date {
+                let norm = normalize_release_date(rd)?;
+                push_var_str(&mut p, &norm, "release date")?;
+            }
+            if has_iswcs {
+                let wb = encode_iswc_segment(&descriptor.iswcs)?;
+                encode_varuint(&mut p, wb.len() as u64);
+                p.extend_from_slice(&wb);
+            }
+            if has_editorial {
+                p.push(descriptor.content_advisory.map_or(0, ContentAdvisory::wire_code));
+                if let Some(g) = genre {
+                    ensure!(g.len() <= 128, "genre exceeds 128 UTF-8 bytes");
+                    push_var_str(&mut p, g, "genre")?;
+                } else {
+                    p.push(0);
+                }
+                if let Some(lang) = language {
+                    let norm_lang = normalize_language_tag(lang)?;
+                    push_var_str(&mut p, &norm_lang, "language")?;
+                } else {
+                    p.push(0);
+                }
+            }
+            push_tlv(&mut core, TAG_CREDITS, &p);
+        }
+    }
+
+    // 0x03 SpiralModulation
+    if let Some(mod_bytes) = encode_spiral_modulation(&descriptor.spiral_family)? {
+        push_tlv(&mut core, TAG_SPIRAL_MODULATION, &mod_bytes);
+    }
+
+    // 0x04 ToneField
+    match descriptor.payload_encoding.as_str() {
+        PAYLOAD_ENCODING_RGB => {
+            ensure!(
+                descriptor.tone_field.is_none(),
+                "rgb payload encoding must not include a tone field map"
+            );
+        }
+        PAYLOAD_ENCODING_TONED_V3 => {
+            let tf = descriptor
+                .tone_field
+                .as_ref()
+                .context("toned-v3 payload encoding requires a tone field map")?;
+            let tf_bytes = encode_tone_field_map(tf, Some(descriptor.stream_byte_length))?;
+            push_tlv(&mut core, TAG_TONE_FIELD, &tf_bytes);
+        }
+        other => bail!("unsupported canonical payload encoding {other}"),
+    }
+
+    // 0x05 SeekAndWaveform
+    if !descriptor.seek_points.is_empty() || descriptor.waveform_overview.is_some() {
+        let mut p = Vec::new();
+        encode_varuint(&mut p, descriptor.seek_points.len() as u64);
+        let mut prev_pts = 0u64;
+        let mut prev_byte = 0u32;
+        for sp in &descriptor.seek_points {
+            ensure!(
+                sp.sample_pts >= prev_pts && sp.byte_offset >= prev_byte,
+                "seek checkpoints must be monotonically non-decreasing"
+            );
+            encode_varuint(&mut p, sp.sample_pts - prev_pts);
+            encode_varuint(&mut p, u64::from(sp.byte_offset - prev_byte));
+            p.extend_from_slice(&sp.radius_q7.to_be_bytes());
+            prev_pts = sp.sample_pts;
+            prev_byte = sp.byte_offset;
+        }
+        if let Some(wf) = &descriptor.waveform_overview {
+            p.push(1);
+            encode_varuint(&mut p, wf.len() as u64);
+            p.extend_from_slice(wf);
+        } else {
+            p.push(0);
+        }
+        push_tlv(&mut core, TAG_SEEK_AND_WAVEFORM, &p);
+    }
+
+    // 0x06 EncryptionParams
+    if let Some(enc) = &descriptor.encryption_params {
+        ensure!(!enc.key_id.is_empty(), "encryption key_id must not be empty");
+        let mut p = Vec::with_capacity(24 + enc.key_id.len());
+        p.push(enc.nte1.suite);
+        p.extend_from_slice(&enc.nte1.key_epoch.to_be_bytes());
+        p.extend_from_slice(&enc.nte1.stream_id);
+        encode_varuint(&mut p, enc.key_id.len() as u64);
+        p.extend_from_slice(&enc.key_id);
+        push_tlv(&mut core, TAG_ENCRYPTION_PARAMS, &p);
+    }
+
+    Ok(core)
+}
+
+/// Canonical immutable identity preimage of a `WVR1` descriptor:
+/// `"wavey.record.wvr1-core.v1\0"` + canonical immutable header scalars +
+/// raw canonical wire bytes of core tags `0x01..=0x06`.
+///
+/// Post-press trailer tags (`0x10` `SidecarPointer`, `0x11` `RegistrarDeferred`,
+/// `0x12` `LocalCacheBinding`), `PressAttestation` (`0x07`), and `fec_parity_len`
+/// are excluded, breaking all post-press hash cycles.
+pub fn signed_descriptor_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
+    ensure!(
+        descriptor.stream_byte_length > 0,
+        "stream_byte_length must be positive"
+    );
+    let profile_code = record_profile_code(&descriptor.record_profile)?;
+    let groove_mode = payload_encoding_code(&descriptor.payload_encoding)?;
+    let base_pitch_q16 = descriptor.resolved_base_pitch_q16();
+    ensure!(base_pitch_q16 > 0, "base_pitch_q16 must be positive");
+    let silent_pitch_q16 = descriptor.resolved_silent_pitch_q16();
+    let core_01_06 = encode_immutable_core_tags_01_to_06(descriptor)?;
+
+    let mut immutable_flags = 0u8;
+    if descriptor.spiral_clockwise {
+        immutable_flags |= WVR1_FLAG_CLOCKWISE;
+    }
+    if descriptor.encryption_params.is_some() {
+        immutable_flags |= WVR1_FLAG_ENCRYPTED;
+    }
+
+    let mut out = Vec::with_capacity(64 + core_01_06.len());
+    out.extend_from_slice(b"wavey.record.wvr1-core.v1\0");
+    out.push(RECORD_DESCRIPTOR_VERSION);
+    out.push(immutable_flags);
+    out.push(profile_code);
+    out.push(groove_mode);
+    out.extend_from_slice(
+        &u32::try_from(descriptor.stream_byte_length)
+            .context("stream_byte_length exceeds u32")?
+            .to_be_bytes(),
+    );
+    out.extend_from_slice(&base_pitch_q16.to_be_bytes());
+    out.extend_from_slice(&descriptor.cut_inner_radius.to_be_bytes());
+    out.extend_from_slice(&silent_pitch_q16.to_be_bytes());
+    out.extend_from_slice(&(core_01_06.len() as u32).to_be_bytes());
+    out.extend_from_slice(&core_01_06);
+    Ok(out)
+}
+
+/// SHA-256 of [`signed_descriptor_identity_bytes`].
+pub fn descriptor_commitment(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(signed_descriptor_identity_bytes(descriptor)?).into())
+}
+
+fn encode_deferred_fields_payload(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
+    let mut flags = 0u8;
+    if descriptor.chain_anchor.is_some() {
+        flags |= 1 << 0;
+    }
+    if !descriptor.isrcs.is_empty() {
+        flags |= 1 << 1;
+    }
+    if descriptor.upc.is_some() {
+        flags |= 1 << 2;
+    }
+    let mut out = Vec::new();
+    out.push(flags);
+    if let Some(anchor) = &descriptor.chain_anchor {
+        ensure!(!anchor.is_empty(), "chain anchor must not be empty");
+        encode_varuint(&mut out, anchor.len() as u64);
+        out.extend_from_slice(anchor);
+    }
+    if !descriptor.isrcs.is_empty() {
+        let ib = encode_isrc_segment(&descriptor.isrcs)?;
+        encode_varuint(&mut out, ib.len() as u64);
+        out.extend_from_slice(&ib);
+    }
+    if let Some(upc) = &descriptor.upc {
+        let norm = normalize_upc(upc)?;
+        push_var_str(&mut out, &norm, "barcode")?;
+    }
+    Ok(out)
+}
+
+pub fn deferred_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"wavey.record.deferred.v1\0");
+    out.extend_from_slice(&descriptor_commitment(descriptor)?);
+    let payload = encode_deferred_fields_payload(descriptor)?;
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+pub fn deferred_commitment(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
+    Ok(Sha256::digest(deferred_identity_bytes(descriptor)?).into())
+}
+
+pub fn verify_deferred_attestation_commitment(descriptor: &RecordDescriptor) -> Result<()> {
+    validate_deferred_group(descriptor)?;
+    if let Some(attestation) = descriptor.deferred_attestation.as_ref() {
+        let expected = deferred_commitment(descriptor)?;
+        if attestation.release_commitment_sha256 != expected {
+            bail!("deferred attestation commitment does not match descriptor's deferred fields");
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Canonical WVR1 Encoder & Self-Healing Decoder
+// ---------------------------------------------------------------------------
+
+/// Encodes a [`RecordDescriptor`] into canonical `WVR1` wire bytes with an
+/// explicit interleaved `GF(256)` Reed-Solomon `fec_parity_bytes` tail (`0`
+/// disables FEC; [`DEFAULT_WVR1_FEC_PARITY_BYTES`] = `64` is recommended).
+pub fn encode_record_descriptor_with_fec(
+    descriptor: &RecordDescriptor,
+    fec_parity_bytes: u16,
+) -> Result<Vec<u8>> {
+    ensure!(
+        descriptor.stream_byte_length > 0,
+        "stream byte length must be greater than zero"
+    );
+    validate_deferred_group(descriptor)?;
+    validate_signature_set(descriptor)?;
+    descriptor.validate_cache_encryption()?;
+
+    let profile_code = record_profile_code(&descriptor.record_profile)?;
+    let groove_mode = payload_encoding_code(&descriptor.payload_encoding)?;
+    let base_pitch_q16 = descriptor.resolved_base_pitch_q16();
+    ensure!(base_pitch_q16 > 0, "base_pitch_q16 must be positive");
+    let silent_pitch_q16 = descriptor.resolved_silent_pitch_q16();
+
+    let mut core = encode_immutable_core_tags_01_to_06(descriptor)?;
+
+    // 0x07 PressAttestation
+    if let Some(primary) = &descriptor.signed_release_reference {
+        let mut p = Vec::new();
+        let count = 1usize + descriptor.additional_signatures.len();
+        encode_varuint(&mut p, count as u64);
+        let b0 = encode_signed_release_reference(primary)?;
+        encode_varuint(&mut p, b0.len() as u64);
+        p.extend_from_slice(&b0);
+        for extra in &descriptor.additional_signatures {
+            let be = encode_signed_release_reference(extra)?;
+            encode_varuint(&mut p, be.len() as u64);
+            p.extend_from_slice(&be);
+        }
+        push_tlv(&mut core, TAG_PRESS_ATTESTATION, &p);
+    }
+
+    let core_crc = compute_descriptor_crc32(&core);
+    core.extend_from_slice(&core_crc.to_be_bytes());
+    let core_len = u16::try_from(core.len()).context("WVR1 core exceeds u16")?;
+
+    // Post-Press Mutable Trailer (tags 0x10..=0x12)
+    let mut trailer = Vec::new();
+    let has_sidecar = if let Some(ptr) = &descriptor.bsc_pointer {
+        ensure!(!ptr.is_empty(), "WVS1 sidecar pointer must not be empty");
+        push_tlv(&mut trailer, TAG_SIDECAR_POINTER, ptr);
+        true
+    } else {
+        false
+    };
+
+    let has_deferred = if let Some(att) = &descriptor.deferred_attestation {
+        let mut p = encode_deferred_fields_payload(descriptor)?;
+        let att_bytes = encode_signed_release_reference(att)?;
+        encode_varuint(&mut p, att_bytes.len() as u64);
+        p.extend_from_slice(&att_bytes);
+        push_tlv(&mut trailer, TAG_REGISTRAR_DEFERRED, &p);
+        true
+    } else {
+        false
+    };
+
+    if let Some(cache) = &descriptor.cache_encryption {
+        let cb = encode_cache_encryption_descriptor(cache)?;
+        push_tlv(&mut trailer, TAG_LOCAL_CACHE_BINDING, &cb);
+    }
+
+    if !trailer.is_empty() {
+        let trailer_crc = compute_descriptor_crc32(&trailer);
+        trailer.extend_from_slice(&trailer_crc.to_be_bytes());
+    }
+    let trailer_len = u16::try_from(trailer.len()).context("WVR1 trailer exceeds u16")?;
+
+    let payload_no_fec_len = RECORD_DESCRIPTOR_PREFIX_LENGTH + core.len() + trailer.len();
+    let actual_fec_len = if fec_parity_bytes > 0 {
+        let stripes = (payload_no_fec_len + usize::from(fec_parity_bytes)).div_ceil(255).max(1);
+        fec_parity_bytes.max((stripes * 2) as u16)
+    } else {
+        0
+    };
+
+    let mut flags = 0u8;
+    if descriptor.spiral_clockwise {
+        flags |= WVR1_FLAG_CLOCKWISE;
+    }
+    if descriptor.encryption_params.is_some() {
+        flags |= WVR1_FLAG_ENCRYPTED;
+    }
+    if has_sidecar {
+        flags |= WVR1_FLAG_HAS_SIDECAR;
+    }
+    if has_deferred {
+        flags |= WVR1_FLAG_HAS_DEFERRED;
+    }
+    if actual_fec_len > 0 {
+        flags |= WVR1_FLAG_HAS_FEC;
+    }
+
+    let mut out = Vec::with_capacity(payload_no_fec_len + usize::from(actual_fec_len));
+    out.extend_from_slice(RECORD_DESCRIPTOR_MAGIC);
+    out.push(RECORD_DESCRIPTOR_VERSION);
+    out.push(flags);
+    out.push(profile_code);
+    out.push(groove_mode);
+    out.extend_from_slice(&core_len.to_be_bytes());
+    out.extend_from_slice(&trailer_len.to_be_bytes());
+    out.extend_from_slice(
+        &u32::try_from(descriptor.stream_byte_length)
+            .context("stream_byte_length exceeds u32")?
+            .to_be_bytes(),
+    );
+    out.extend_from_slice(&base_pitch_q16.to_be_bytes());
+    out.extend_from_slice(&descriptor.cut_inner_radius.to_be_bytes());
+    out.extend_from_slice(&actual_fec_len.to_be_bytes());
+    out.extend_from_slice(&silent_pitch_q16.to_be_bytes());
+    let prefix_crc = compute_descriptor_crc32(&out[..28]);
+    out.extend_from_slice(&prefix_crc.to_be_bytes());
+    debug_assert_eq!(out.len(), RECORD_DESCRIPTOR_PREFIX_LENGTH);
+
+    out.extend_from_slice(&core);
+    out.extend_from_slice(&trailer);
+
+    if actual_fec_len > 0 {
+        let parity = encode_interleaved_rs_parity(&out, usize::from(actual_fec_len))?;
+        out.extend_from_slice(&parity);
+    }
+
+    Ok(out)
+}
+
+/// Encodes a [`RecordDescriptor`] into canonical `WVR1` wire bytes using
+/// `descriptor.fec_parity_len` if non-zero, or [`DEFAULT_WVR1_FEC_PARITY_BYTES`]
+/// (`64 B`) by default.
+pub fn encode_record_descriptor_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
+    let fec = if descriptor.fec_parity_len > 0 {
+        descriptor.fec_parity_len
+    } else {
+        DEFAULT_WVR1_FEC_PARITY_BYTES
+    };
+    encode_record_descriptor_with_fec(descriptor, fec)
+}
+
+pub fn decode_descriptor_prefix(bytes: &[u8]) -> Result<DescriptorPrefix> {
+    if bytes.len() < RECORD_DESCRIPTOR_PREFIX_LENGTH {
+        bail!("WVR1 descriptor prefix is too short");
+    }
+    if &bytes[..4] != RECORD_DESCRIPTOR_MAGIC {
+        bail!("record descriptor magic mismatch (expected WVR1)");
+    }
+    let version = bytes[4];
+    if version != RECORD_DESCRIPTOR_VERSION {
         bail!(
-            "signed release reference contains {} trailing bytes",
-            cursor.remaining()
+            "WVR1 descriptor version mismatch: expected {}, got {}",
+            RECORD_DESCRIPTOR_VERSION,
+            version
         );
     }
+    let flags = bytes[5];
+    if flags & !WVR1_KNOWN_FLAGS != 0 {
+        bail!("WVR1 descriptor prefix carries unknown flags 0x{flags:02x}");
+    }
+    let profile_code = bytes[6];
+    let _ = record_profile_from_code(profile_code)?;
+    let groove_mode = bytes[7];
+    let _ = payload_encoding_from_code(groove_mode)?;
 
-    let reference = SignedReleaseReference {
+    let core_len = usize::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+    let trailer_len = usize::from(u16::from_be_bytes([bytes[10], bytes[11]]));
+    let audio_byte_len = u32::from_be_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let base_pitch_q16 = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let cut_inner_radius = u16::from_be_bytes([bytes[20], bytes[21]]);
+    let fec_parity_len = usize::from(u16::from_be_bytes([bytes[22], bytes[23]]));
+    let silent_pitch_q16 = u32::from_be_bytes(bytes[24..28].try_into().unwrap());
+    let prefix_crc32 = u32::from_be_bytes(bytes[28..32].try_into().unwrap());
+
+    let expected_crc = compute_descriptor_crc32(&bytes[..28]);
+    if prefix_crc32 != expected_crc {
+        bail!("WVR1 prefix CRC32 mismatch");
+    }
+    if core_len < 4 {
+        bail!("WVR1 core_len ({core_len}) is smaller than 4-byte CRC32");
+    }
+    if trailer_len != 0 && trailer_len < 4 {
+        bail!("WVR1 non-empty trailer_len ({trailer_len}) is smaller than 4-byte CRC32");
+    }
+    if audio_byte_len == 0 {
+        bail!("WVR1 audio_byte_len must be non-zero");
+    }
+    if base_pitch_q16 == 0 {
+        bail!("WVR1 base_pitch_q16 must be non-zero");
+    }
+    if ((flags & WVR1_FLAG_HAS_FEC) != 0) != (fec_parity_len > 0) {
+        bail!("WVR1 FLAG_HAS_FEC disagrees with fec_parity_len");
+    }
+
+    Ok(DescriptorPrefix {
         version,
-        release_commitment_sha256,
-        key_id,
-        signature,
-    };
-    reference.validate()?;
-    Ok(reference)
+        flags,
+        profile_code,
+        groove_mode,
+        core_len,
+        trailer_len,
+        audio_byte_len,
+        base_pitch_q16,
+        cut_inner_radius,
+        fec_parity_len,
+        silent_pitch_q16,
+        prefix_crc32,
+    })
 }
 
-pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> {
-    let prefix = decode_descriptor_prefix(bytes)?;
+/// Decodes a `WVR1` descriptor buffer, automatically healing unknown byte/pixel
+/// corruptions using the trailing interleaved `GF(256)` Reed-Solomon parity
+/// block when present. Returns `(descriptor, repaired_symbol_count)`.
+pub fn decode_and_repair_record_descriptor_bytes(
+    raw_bytes: &[u8],
+) -> Result<(RecordDescriptor, usize)> {
+    ensure!(
+        raw_bytes.len() >= RECORD_DESCRIPTOR_PREFIX_LENGTH,
+        "WVR1 descriptor buffer is shorter than 32-byte prefix"
+    );
 
-    if prefix.version != RECORD_DESCRIPTOR_VERSION
-        && prefix.version != RECORD_DESCRIPTOR_VERSION_HOUSE
+    let mut working = raw_bytes.to_vec();
+    let mut repaired_symbols = 0usize;
+
+    // Attempt prefix parse; if prefix_crc32 failed, peek lengths at 8..12 & 22..24
+    // and attempt RS self-healing across the entire envelope before giving up!
+    if decode_descriptor_prefix(&working).is_err() {
+        let core_guess = usize::from(u16::from_be_bytes([working[8], working[9]]));
+        let trailer_guess = usize::from(u16::from_be_bytes([working[10], working[11]]));
+        let fec_guess = usize::from(u16::from_be_bytes([working[22], working[23]]));
+        let data_end = RECORD_DESCRIPTOR_PREFIX_LENGTH
+            .saturating_add(core_guess)
+            .saturating_add(trailer_guess);
+        let total_guess = data_end.saturating_add(fec_guess);
+        if fec_guess >= 2 && total_guess <= working.len() {
+            let (data_slice, rest) = working[..total_guess].split_at_mut(data_end);
+            if let Ok(fixed) = repair_interleaved_rs_in_place(data_slice, rest) {
+                repaired_symbols += fixed;
+            }
+        }
+    }
+
+    let prefix = decode_descriptor_prefix(&working)?;
+    let payload_end = prefix.payload_len();
+    let total_end = prefix.total_wire_len();
+    ensure!(
+        working.len() >= payload_end,
+        "WVR1 descriptor payload is truncated ({} < {})",
+        working.len(),
+        payload_end
+    );
+
+    // Check core & trailer CRCs; if either fails and FEC parity bytes are available, heal!
+    let core_crc_ok = |buf: &[u8]| -> bool {
+        let core_slice = &buf[RECORD_DESCRIPTOR_PREFIX_LENGTH..RECORD_DESCRIPTOR_PREFIX_LENGTH + prefix.core_len];
+        let (body, crc_b) = core_slice.split_at(core_slice.len() - 4);
+        compute_descriptor_crc32(body) == u32::from_be_bytes(crc_b.try_into().unwrap())
+    };
+    let trailer_crc_ok = |buf: &[u8]| -> bool {
+        if prefix.trailer_len == 0 {
+            return true;
+        }
+        let start = RECORD_DESCRIPTOR_PREFIX_LENGTH + prefix.core_len;
+        let tr_slice = &buf[start..start + prefix.trailer_len];
+        let (body, crc_b) = tr_slice.split_at(tr_slice.len() - 4);
+        compute_descriptor_crc32(body) == u32::from_be_bytes(crc_b.try_into().unwrap())
+    };
+
+    if (!core_crc_ok(&working) || !trailer_crc_ok(&working))
+        && prefix.fec_parity_len >= 2
+        && working.len() >= total_end
     {
-        bail!("record descriptor version mismatch");
-    }
-    if prefix.payload_len != RECORD_DESCRIPTOR_PREFIX_LENGTH + prefix.segment_stream_len {
-        bail!("record descriptor segment stream length mismatch");
+        let (data_slice, parity_slice) = working[..total_end].split_at_mut(payload_end);
+        let fixed = repair_interleaved_rs_in_place(data_slice, parity_slice)
+            .context("WVR1 Reed-Solomon FEC repair failed")?;
+        repaired_symbols += fixed;
     }
 
-    let body = &bytes[RECORD_DESCRIPTOR_PREFIX_LENGTH..prefix.payload_len];
-    let mut offset = 0usize;
-    let mut parsed_segments = 0usize;
+    // Re-validate prefix, core CRC, and trailer CRC after any FEC repair!
+    let prefix = decode_descriptor_prefix(&working)?;
+    ensure!(core_crc_ok(&working), "WVR1 immutable core CRC32 mismatch");
+    ensure!(
+        trailer_crc_ok(&working),
+        "WVR1 post-press trailer CRC32 mismatch"
+    );
 
-    let mut crc32_range = None;
-    let mut crc32 = None;
-    let mut stream_byte_length = None;
-    let mut record_profile = None;
-    let mut payload_encoding = None;
+    let record_profile = record_profile_from_code(prefix.profile_code)?;
+    let payload_encoding = payload_encoding_from_code(prefix.groove_mode)?;
+    let spiral_clockwise = prefix.spiral_clockwise();
+    let b_value = prefix.b_value();
+    let silent_b_value = if prefix.silent_pitch_q16 > 0 {
+        pitch_per_turn_q16_to_b_value(prefix.silent_pitch_q16)
+    } else {
+        0.0
+    };
+
+    // Parse Core Tags (strictly ascending 0x01..=0x0F)
+    let core_body = &working
+        [RECORD_DESCRIPTOR_PREFIX_LENGTH..RECORD_DESCRIPTOR_PREFIX_LENGTH + prefix.core_len - 4];
+    let mut core_cursor = ByteCursor::new(core_body);
+    let mut prev_tag: Option<u8> = None;
+
+    let mut release_id = None;
+    let mut created_at = None;
+    let mut playback_speed = None;
+    let mut playback_rpm_centi = None;
+    let mut centre_hole = None;
+    let mut side_topology = None;
+    let mut matrix_number = None;
+    let mut run_out_tone = None;
+    let mut silent_groove = None;
+
     let mut title = None;
     let mut artist = None;
-    let mut release_id = None;
-    let mut catalog_number = None;
     let mut label = None;
-    let mut artwork_credit = None;
-    let mut canonical_url = None;
-    let mut created_at = None;
+    let mut catalog_number = None;
     let mut copyright_year = None;
     let mut copyright_holder = None;
-    let mut signed_release_reference = None;
-    let mut bsc_pointer = None;
-    let mut tone_spans = None;
-    let mut tone_field = None;
-    let mut cache_encryption = None;
-    let mut chain_anchor = None;
-    let mut additional_signatures = None;
-    let mut isrcs = None;
-    let mut upc = None;
-    let mut deferred_attestation = None;
-    let mut silent_groove = None;
-    let mut lead_out_geometry = None;
-    let mut run_out_tone = None;
-    let mut spiral_family = None;
-    let mut spiral_clockwise = None;
-    let mut playback_rpm_centi = None;
-    let mut side_topology = None;
-    let mut centre_hole = None;
-    let mut matrix_number = None;
     let mut composition_copyright = None;
-    let mut track_credits = None;
+    let mut artwork_credit = None;
+    let mut canonical_url = None;
+    let mut license = None;
+    let mut track_credits = Vec::new();
+    let mut press_isrcs = Vec::new();
+    let mut press_upc = None;
+    let mut release_date = None;
+    let mut iswcs = Vec::new();
+    let mut content_advisory = None;
+    let mut genre = None;
+    let mut language = None;
 
-    while offset < body.len() {
-        if parsed_segments >= prefix.segment_count {
-            bail!("record descriptor contains more segments than declared");
-        }
-        if offset + 3 > body.len() {
-            bail!("record descriptor segment is truncated");
-        }
+    let mut spiral_family = SpiralFamily::Archimedean;
+    let mut tone_field = None;
+    let mut seek_points = Vec::new();
+    let mut waveform_overview = None;
+    let mut encryption_params = None;
+    let mut signed_release_reference = None;
+    let mut additional_signatures = Vec::new();
 
-        let kind = body[offset];
-        let len = u16::from_be_bytes(
-            body[offset + 1..offset + 3]
-                .try_into()
-                .expect("slice length"),
-        ) as usize;
-        let payload_start = offset + 3;
-        let payload_end = payload_start
-            .checked_add(len)
-            .context("record descriptor segment length overflow")?;
-        if payload_end > body.len() {
-            bail!("record descriptor segment payload is truncated");
+    while core_cursor.remaining() > 0 {
+        let tag = core_cursor.read_u8("WVR1 core tag")?;
+        ensure!(
+            (0x01..=0x0F).contains(&tag),
+            "WVR1 core tag 0x{tag:02x} outside 0x01..=0x0F"
+        );
+        if let Some(prev) = prev_tag {
+            ensure!(
+                tag > prev,
+                "WVR1 core tags must be strictly ascending (0x{tag:02x} after 0x{prev:02x})"
+            );
         }
+        prev_tag = Some(tag);
+        let len = usize::try_from(core_cursor.read_varuint("WVR1 core tag length")?)
+            .context("WVR1 core tag length overflow")?;
+        let payload = core_cursor.read_bytes(len, "WVR1 core tag payload")?;
 
-        let payload = &body[payload_start..payload_end];
-        match kind {
-            SEGMENT_DESCRIPTOR_CRC32 => {
-                if crc32.is_some() {
-                    bail!("duplicate record descriptor CRC32 segment");
+        match tag {
+            TAG_RELEASE_IDENTITY => {
+                let mut pc = ByteCursor::new(payload);
+                let flags = pc.read_u8("ReleaseIdentity flags")?;
+                if flags & (1 << 0) != 0 {
+                    let mut rid = [0u8; 16];
+                    rid.copy_from_slice(pc.read_bytes(16, "release_id")?);
+                    release_id = Some(rid);
                 }
-                if payload.len() != 4 {
-                    bail!("record descriptor CRC32 segment has invalid length");
+                if flags & (1 << 1) != 0 {
+                    created_at = Some(pc.read_varuint("created_at")?);
                 }
-                crc32 = Some(u32::from_be_bytes(
-                    payload.try_into().expect("slice length"),
-                ));
-                let absolute_start = RECORD_DESCRIPTOR_PREFIX_LENGTH + payload_start;
-                crc32_range = Some(absolute_start..absolute_start + payload.len());
+                if flags & (1 << 2) != 0 {
+                    let code = pc.read_u8("playback_speed code")?;
+                    let custom = if code == 3 {
+                        Some(pc.read_u32be("custom milli-RPM")?)
+                    } else {
+                        None
+                    };
+                    let sp = PlaybackSpeed::from_wire(code, custom)?;
+                    playback_rpm_centi = rpm_to_centi(sp.as_f64_rpm()).ok();
+                    playback_speed = Some(sp);
+                }
+                if flags & (1 << 3) != 0 {
+                    centre_hole = Some(CentreHoleKind::from_wire_code(pc.read_u8("centre_hole")?)?);
+                }
+                if flags & (1 << 4) != 0 {
+                    let tl = usize::try_from(pc.read_varuint("side_topology len")?)?;
+                    side_topology = Some(decode_side_topology(pc.read_bytes(tl, "side_topology")?)?);
+                }
+                if flags & (1 << 5) != 0 {
+                    let s = pc.read_var_str("matrix_number")?;
+                    ensure!(s.len() <= 256, "matrix_number exceeds 256 bytes");
+                    matrix_number = Some(s);
+                }
+                if flags & (1 << 6) != 0 {
+                    let b = pc.read_bytes(3, "run_out_tone")?;
+                    run_out_tone = Some([b[0], b[1], b[2]]);
+                }
+                if flags & (1 << 7) != 0 {
+                    let sl = usize::try_from(pc.read_varuint("silent_groove len")?)?;
+                    silent_groove = Some(decode_silent_groove_extent(
+                        pc.read_bytes(sl, "silent_groove")?,
+                    )?);
+                }
+                ensure!(pc.remaining() == 0, "trailing bytes in TAG_RELEASE_IDENTITY");
             }
-            SEGMENT_STREAM_BYTE_LENGTH => {
-                if stream_byte_length.is_some() {
-                    bail!("duplicate stream byte length segment");
+            TAG_CREDITS => {
+                let mut pc = ByteCursor::new(payload);
+                let mask = pc.read_u16be("Credits presence mask")?;
+                if mask & (1 << 0) != 0 {
+                    title = Some(pc.read_var_str("title")?);
                 }
-                if payload.len() != 4 {
-                    bail!("stream byte length segment has invalid length");
+                if mask & (1 << 1) != 0 {
+                    artist = Some(pc.read_var_str("artist")?);
                 }
-                let raw_len = u32::from_be_bytes(payload.try_into().expect("slice length"));
-                if raw_len == 0 {
-                    bail!("stream byte length must not be zero");
+                if mask & (1 << 2) != 0 {
+                    label = Some(pc.read_var_str("label")?);
                 }
-                stream_byte_length = Some(raw_len as usize);
-            }
-            SEGMENT_RECORD_PROFILE => {
-                if payload.len() != 1 {
-                    bail!("record profile segment has invalid length");
+                if mask & (1 << 3) != 0 {
+                    catalog_number = Some(pc.read_var_str("catalog_number")?);
                 }
-                assign_once(
-                    &mut record_profile,
-                    record_profile_from_code(payload[0])?,
-                    "record profile",
-                )?
-            }
-            SEGMENT_PAYLOAD_ENCODING => {
-                if payload.len() != 1 {
-                    bail!("payload encoding segment has invalid length");
+                if mask & (1 << 4) != 0 {
+                    copyright_year = Some(pc.read_u16be("copyright_year")?);
                 }
-                assign_once(
-                    &mut payload_encoding,
-                    payload_encoding_from_code(payload[0])?,
-                    "payload encoding",
-                )?
-            }
-            SEGMENT_TITLE => {
-                assign_once(&mut title, decode_optional_text(payload, "title")?, "title")?
-            }
-            SEGMENT_ARTIST => assign_once(
-                &mut artist,
-                decode_optional_text(payload, "artist")?,
-                "artist",
-            )?,
-            SEGMENT_RELEASE_ID => {
-                if payload.len() != RELEASE_ID_LENGTH {
-                    bail!("release ID segment has invalid length");
+                if mask & (1 << 5) != 0 {
+                    copyright_holder = Some(pc.read_var_str("copyright_holder")?);
                 }
-                assign_once(
-                    &mut release_id,
-                    <[u8; RELEASE_ID_LENGTH]>::try_from(payload).expect("length checked"),
-                    "release ID",
-                )?
-            }
-            SEGMENT_CATALOG_NUMBER => assign_once(
-                &mut catalog_number,
-                decode_optional_text(payload, "catalog number")?,
-                "catalog number",
-            )?,
-            SEGMENT_LABEL => {
-                assign_once(&mut label, decode_optional_text(payload, "label")?, "label")?
-            }
-            SEGMENT_ARTWORK_CREDIT => assign_once(
-                &mut artwork_credit,
-                decode_optional_text(payload, "artwork credit")?,
-                "artwork credit",
-            )?,
-            SEGMENT_CANONICAL_URL => assign_once(
-                &mut canonical_url,
-                decode_optional_text(payload, "canonical URL")?,
-                "canonical URL",
-            )?,
-            SEGMENT_CREATED_AT => {
-                if payload.len() != 8 {
-                    bail!("created-at segment has invalid length");
+                if mask & (1 << 6) != 0 {
+                    let cl = usize::try_from(pc.read_varuint("composition_copyright len")?)?;
+                    composition_copyright = Some(decode_composition_copyright(
+                        pc.read_bytes(cl, "composition_copyright")?,
+                    )?);
                 }
-                assign_once(
-                    &mut created_at,
-                    u64::from_be_bytes(payload.try_into().expect("slice length")),
-                    "created-at timestamp",
-                )?
-            }
-            SEGMENT_COPYRIGHT_YEAR => {
-                if payload.len() != 2 {
-                    bail!("copyright-year segment has invalid length");
+                if mask & (1 << 7) != 0 {
+                    artwork_credit = Some(pc.read_var_str("artwork_credit")?);
                 }
-                assign_once(
-                    &mut copyright_year,
-                    u16::from_be_bytes(payload.try_into().expect("slice length")),
-                    "copyright year",
-                )?
-            }
-            SEGMENT_COPYRIGHT_HOLDER => assign_once(
-                &mut copyright_holder,
-                decode_optional_text(payload, "copyright holder")?,
-                "copyright holder",
-            )?,
-            SEGMENT_SIGNED_RELEASE_REFERENCE => {
-                if signed_release_reference.is_some() {
-                    bail!("duplicate signed release reference segment");
+                if mask & (1 << 8) != 0 {
+                    canonical_url = Some(pc.read_var_str("canonical_url")?);
                 }
-                signed_release_reference = Some(decode_signed_release_reference(payload)?);
-            }
-            SEGMENT_BSC_POINTER => {
-                if bsc_pointer.is_some() {
-                    bail!("duplicate BSC pointer segment");
+                if mask & (1 << 9) != 0 {
+                    license = Some(pc.read_var_str("license")?);
                 }
-                if payload.is_empty() {
-                    bail!("BSC pointer segment must not be empty");
+                if mask & (1 << 10) != 0 {
+                    let tcl = usize::try_from(pc.read_varuint("track_credits len")?)?;
+                    track_credits = decode_track_credits(pc.read_bytes(tcl, "track_credits")?)?;
                 }
-                bsc_pointer = Some(payload.to_vec());
-            }
-            SEGMENT_TONED_CARRIER_MAP => {
-                if tone_spans.is_some() {
-                    bail!("duplicate toned carrier map segment");
+                if mask & (1 << 11) != 0 {
+                    let il = usize::try_from(pc.read_varuint("press_isrcs len")?)?;
+                    press_isrcs = decode_isrc_segment(pc.read_bytes(il, "press_isrcs")?)?;
                 }
-                tone_spans = Some(decode_toned_carrier_map(payload, None)?);
-            }
-            SEGMENT_CACHE_ENCRYPTION => {
-                if cache_encryption.is_some() {
-                    bail!("duplicate cache encryption segment");
+                if mask & (1 << 12) != 0 {
+                    let raw_upc = pc.read_var_str("press_upc")?;
+                    press_upc = Some(normalize_upc(&raw_upc)?);
                 }
-                cache_encryption = Some(decode_cache_encryption_descriptor(payload)?);
-            }
-            SEGMENT_CHAIN_ANCHOR => {
-                if chain_anchor.is_some() {
-                    bail!("duplicate chain anchor segment");
+                if mask & (1 << 13) != 0 {
+                    let raw_rd = pc.read_var_str("release_date")?;
+                    release_date = Some(normalize_release_date(&raw_rd)?);
                 }
-                if payload.is_empty() {
-                    bail!("chain anchor segment must not be empty");
+                if mask & (1 << 14) != 0 {
+                    let wl = usize::try_from(pc.read_varuint("iswcs len")?)?;
+                    iswcs = decode_iswc_segment(pc.read_bytes(wl, "iswcs")?)?;
                 }
-                chain_anchor = Some(payload.to_vec());
-            }
-            SEGMENT_ADDITIONAL_SIGNATURES => assign_once(
-                &mut additional_signatures,
-                decode_additional_signatures(payload)?,
-                "additional signatures",
-            )?,
-            SEGMENT_ISRC => assign_once(&mut isrcs, decode_isrc_segment(payload)?, "ISRC list")?,
-            SEGMENT_UPC => assign_once(
-                &mut upc,
-                normalize_upc(decode_text(payload, "barcode")?.as_str())?,
-                "barcode",
-            )?,
-            SEGMENT_DEFERRED_ATTESTATION => assign_once(
-                &mut deferred_attestation,
-                decode_signed_release_reference(payload)?,
-                "deferred attestation",
-            )?,
-            SEGMENT_SPIRAL_GEOMETRY => {
-                if prefix.version != RECORD_DESCRIPTOR_VERSION_HOUSE {
-                    bail!(
-                        "spiral geometry segment requires descriptor version {RECORD_DESCRIPTOR_VERSION_HOUSE}"
+                if mask & (1 << 15) != 0 {
+                    let adv = ContentAdvisory::from_wire_code(pc.read_u8("content_advisory")?)?;
+                    let gl = usize::try_from(pc.read_varuint("genre len")?)?;
+                    let g = if gl > 0 {
+                        ensure!(gl <= 128, "genre exceeds 128 UTF-8 bytes");
+                        let s = std::str::from_utf8(pc.read_bytes(gl, "genre")?)
+                            .context("genre is not valid UTF-8")?;
+                        ensure!(!s.chars().any(char::is_control), "genre contains control characters");
+                        Some(s.to_owned())
+                    } else {
+                        None
+                    };
+                    let ll = usize::try_from(pc.read_varuint("language len")?)?;
+                    let lang = if ll > 0 {
+                        let s = std::str::from_utf8(pc.read_bytes(ll, "language")?)
+                            .context("language is not valid UTF-8")?;
+                        Some(normalize_language_tag(s)?)
+                    } else {
+                        None
+                    };
+                    ensure!(
+                        adv.is_some() || g.is_some() || lang.is_some(),
+                        "editorial block in TAG_CREDITS must not be empty"
                     );
+                    content_advisory = adv;
+                    genre = g;
+                    language = lang;
                 }
-                let family = decode_spiral_geometry_payload(payload)?;
-                assign_once(&mut spiral_family, family, "spiral geometry")?;
+                ensure!(pc.remaining() == 0, "trailing bytes in TAG_CREDITS");
             }
-            SEGMENT_SILENT_GROOVE_EXTENT => {
-                if silent_groove.is_some() {
-                    bail!("duplicate silent_groove extent segment");
+            TAG_SPIRAL_MODULATION => {
+                spiral_family = decode_spiral_modulation(payload)?;
+            }
+            TAG_TONE_FIELD => {
+                tone_field = Some(decode_tone_field_map(
+                    payload,
+                    Some(prefix.audio_byte_len),
+                )?);
+            }
+            TAG_SEEK_AND_WAVEFORM => {
+                let mut pc = ByteCursor::new(payload);
+                let count = usize::try_from(pc.read_varuint("seek checkpoint count")?)?;
+                ensure!(count <= 16_384, "seek checkpoint count exceeds limit");
+                let mut pts = 0u64;
+                let mut boff = 0u32;
+                for _ in 0..count {
+                    pts = pts
+                        .checked_add(pc.read_varuint("seek pts delta")?)
+                        .context("seek pts overflow")?;
+                    let bdelta = u32::try_from(pc.read_varuint("seek byte delta")?)?;
+                    boff = boff.checked_add(bdelta).context("seek byte overflow")?;
+                    let radius_q7 = pc.read_u16be("seek radius_q7")?;
+                    seek_points.push(SeekCheckpoint {
+                        sample_pts: pts,
+                        byte_offset: boff,
+                        radius_q7,
+                    });
                 }
-                silent_groove = Some(decode_silent_groove_extent(payload)?);
-            }
-            SEGMENT_GROOVE_HANDEDNESS => {
-                if payload.len() != 1 {
-                    bail!("groove handedness segment has invalid length");
+                let has_wf = pc.read_u8("waveform presence")?;
+                if has_wf == 1 {
+                    let wfl = usize::try_from(pc.read_varuint("waveform overview len")?)?;
+                    waveform_overview = Some(pc.read_bytes(wfl, "waveform overview")?.to_vec());
+                } else {
+                    ensure!(has_wf == 0, "invalid waveform presence byte {has_wf}");
                 }
-                let clockwise = match payload[0] {
-                    0 => false,
-                    1 => true,
-                    other => bail!("invalid groove handedness value {other}; expected 0 or 1"),
-                };
-                assign_once(&mut spiral_clockwise, clockwise, "groove handedness")?;
+                ensure!(pc.remaining() == 0, "trailing bytes in TAG_SEEK_AND_WAVEFORM");
             }
-            SEGMENT_LEAD_OUT_GEOMETRY => {
-                // Sized rather than versioned, as the silent groove extent is: one
-                // byte is the revision alone, four carries the tone the
-                // trailer was cut in, and a longer payload from a later
-                // writer decodes to what these mean.
-                if payload.len() != 1 && payload.len() < 4 {
-                    bail!("lead-out geometry segment has invalid length");
+            TAG_ENCRYPTION_PARAMS => {
+                let mut pc = ByteCursor::new(payload);
+                let suite = pc.read_u8("NTE1 suite")?;
+                let key_epoch = pc.read_u16be("NTE1 key_epoch")?;
+                let mut stream_id = [0u8; 16];
+                stream_id.copy_from_slice(pc.read_bytes(16, "NTE1 stream_id")?);
+                let kl = usize::try_from(pc.read_varuint("NTE1 key_id len")?)?;
+                ensure!(kl > 0, "NTE1 key_id must not be empty");
+                let key_id = pc.read_bytes(kl, "NTE1 key_id")?.to_vec();
+                ensure!(pc.remaining() == 0, "trailing bytes in TAG_ENCRYPTION_PARAMS");
+                encryption_params = Some(Wvr1EncryptionParams {
+                    nte1: Nte1StreamHeader {
+                        suite,
+                        key_epoch,
+                        stream_id,
+                    },
+                    key_id,
+                });
+            }
+            TAG_PRESS_ATTESTATION => {
+                let mut pc = ByteCursor::new(payload);
+                let count = usize::try_from(pc.read_varuint("attestation signature count")?)?;
+                ensure!(count >= 1 && count <= 64, "invalid attestation count {count}");
+                let l0 = usize::try_from(pc.read_varuint("primary signature len")?)?;
+                signed_release_reference = Some(decode_signed_release_reference(
+                    pc.read_bytes(l0, "primary signature")?,
+                )?);
+                for _ in 1..count {
+                    let le = usize::try_from(pc.read_varuint("extra signature len")?)?;
+                    additional_signatures.push(decode_signed_release_reference(
+                        pc.read_bytes(le, "extra signature")?,
+                    )?);
                 }
-                if payload.len() >= 4 {
-                    assign_once(
-                        &mut run_out_tone,
-                        [payload[1], payload[2], payload[3]],
-                        "run-out tone",
-                    )?;
-                }
-                // A decoder must read this segment. An unknown value in any
-                // other segment costs the decoder one feature. An unknown
-                // value here states that constants outside this build drew the
-                // band under the trailer, and a trace under the wrong
-                // constants returns plausible bytes.
-                if payload[0] > LEAD_OUT_GEOMETRY_REVISION {
-                    bail!(
-                        "record was cut under lead-out geometry revision {}, and this build \
-                         knows up to {LEAD_OUT_GEOMETRY_REVISION}",
-                        payload[0]
-                    );
-                }
-                assign_once(&mut lead_out_geometry, payload[0], "lead-out geometry")?;
+                ensure!(pc.remaining() == 0, "trailing bytes in TAG_PRESS_ATTESTATION");
             }
-            SEGMENT_PLAYBACK_RPM => {
-                if payload.len() != 2 {
-                    bail!("playback RPM segment has invalid length");
-                }
-                let centi = u16::from_be_bytes([payload[0], payload[1]]);
-                if centi == 0 {
-                    bail!("playback RPM must be positive");
-                }
-                assign_once(&mut playback_rpm_centi, centi, "playback RPM")?;
-            }
-            SEGMENT_SIDE_TOPOLOGY => {
-                assign_once(
-                    &mut side_topology,
-                    decode_side_topology(payload)?,
-                    "side topology",
-                )?;
-            }
-            SEGMENT_CENTRE_HOLE => {
-                if payload.len() != 1 {
-                    bail!("centre hole segment has invalid length");
-                }
-                assign_once(
-                    &mut centre_hole,
-                    CentreHoleKind::from_wire_code(payload[0])?,
-                    "centre hole",
-                )?;
-            }
-            SEGMENT_MATRIX_NUMBER => {
-                if payload.is_empty() || payload.len() > 256 {
-                    bail!("matrix number segment has invalid length");
-                }
-                assign_once(
-                    &mut matrix_number,
-                    decode_text(payload, "matrix number")?,
-                    "matrix number",
-                )?;
-            }
-            SEGMENT_COMPOSITION_COPYRIGHT => {
-                assign_once(
-                    &mut composition_copyright,
-                    decode_composition_copyright(payload)?,
-                    "composition copyright",
-                )?;
-            }
-            SEGMENT_TRACK_CREDITS => {
-                assign_once(
-                    &mut track_credits,
-                    decode_track_credits(payload)?,
-                    "track credits",
-                )?;
-            }
-            SEGMENT_TONE_FIELD_MAP => {
-                assign_once(
-                    &mut tone_field,
-                    decode_tone_field_map(payload, None)?,
-                    "tone field map",
-                )?;
-            }
-            // This build skips a segment type that it does not know.
-            //
-            // A segment is type-length-value, so a skip is exact. The
-            // descriptor CRC32 covers the whole payload, including the unknown
-            // bytes, so the check below still catches corruption. A refusal
-            // here would make every record from the first writer of a new
-            // field unreadable by every reader already in the field, and the
-            // framing is additive by design.
             _ => {}
         }
-
-        offset = payload_end;
-        parsed_segments += 1;
     }
 
-    if parsed_segments != prefix.segment_count {
-        bail!(
-            "record descriptor segment count mismatch: declared {}, parsed {}",
-            prefix.segment_count,
-            parsed_segments
-        );
+    // Parse Post-Press Mutable Trailer (tags 0x10..=0x1F)
+    let mut bsc_pointer = None;
+    let mut chain_anchor = None;
+    let mut isrcs = Vec::new();
+    let mut upc = None;
+    let mut deferred_attestation = None;
+    let mut cache_encryption = None;
+
+    if prefix.trailer_len > 0 {
+        let tr_start = RECORD_DESCRIPTOR_PREFIX_LENGTH + prefix.core_len;
+        let tr_body = &working[tr_start..tr_start + prefix.trailer_len - 4];
+        let mut tr_cursor = ByteCursor::new(tr_body);
+        let mut prev_tr_tag: Option<u8> = None;
+
+        while tr_cursor.remaining() > 0 {
+            let tag = tr_cursor.read_u8("WVR1 trailer tag")?;
+            ensure!(
+                (0x10..=0x1F).contains(&tag),
+                "WVR1 trailer tag 0x{tag:02x} outside 0x10..=0x1F"
+            );
+            if let Some(prev) = prev_tr_tag {
+                ensure!(
+                    tag > prev,
+                    "WVR1 trailer tags must be strictly ascending (0x{tag:02x} after 0x{prev:02x})"
+                );
+            }
+            prev_tr_tag = Some(tag);
+            let len = usize::try_from(tr_cursor.read_varuint("WVR1 trailer tag length")?)
+                .context("WVR1 trailer tag length overflow")?;
+            let payload = tr_cursor.read_bytes(len, "WVR1 trailer tag payload")?;
+
+            match tag {
+                TAG_SIDECAR_POINTER => {
+                    ensure!(!payload.is_empty(), "empty TAG_SIDECAR_POINTER");
+                    bsc_pointer = Some(payload.to_vec());
+                }
+                TAG_REGISTRAR_DEFERRED => {
+                    let mut pc = ByteCursor::new(payload);
+                    let dflags = pc.read_u8("RegistrarDeferred flags")?;
+                    ensure!(dflags & 0xF8 == 0, "unknown RegistrarDeferred flags");
+                    if dflags & (1 << 0) != 0 {
+                        let al = usize::try_from(pc.read_varuint("chain_anchor len")?)?;
+                        ensure!(al > 0, "chain_anchor must not be empty");
+                        chain_anchor = Some(pc.read_bytes(al, "chain_anchor")?.to_vec());
+                    }
+                    if dflags & (1 << 1) != 0 {
+                        let il = usize::try_from(pc.read_varuint("isrcs len")?)?;
+                        isrcs = decode_isrc_segment(pc.read_bytes(il, "isrcs")?)?;
+                    }
+                    if dflags & (1 << 2) != 0 {
+                        let raw_upc = pc.read_var_str("barcode")?;
+                        upc = Some(normalize_upc(&raw_upc)?);
+                    }
+                    let att_len = usize::try_from(pc.read_varuint("deferred_attestation len")?)?;
+                    deferred_attestation = Some(decode_signed_release_reference(
+                        pc.read_bytes(att_len, "deferred_attestation")?,
+                    )?);
+                    ensure!(pc.remaining() == 0, "trailing bytes in TAG_REGISTRAR_DEFERRED");
+                }
+                TAG_LOCAL_CACHE_BINDING => {
+                    cache_encryption = Some(decode_cache_encryption_descriptor(payload)?);
+                }
+                _ => {}
+            }
+        }
     }
-
-    let expected = crc32.context("record descriptor CRC32 segment is missing")?;
-    let range = crc32_range.context("record descriptor CRC32 segment is missing")?;
-    let mut canonical = bytes[..prefix.payload_len].to_vec();
-    canonical[range].fill(0);
-
-    if compute_descriptor_crc32(&canonical) != expected {
-        bail!("record descriptor CRC32 mismatch");
-    }
-
-    let b_value = f64::from_bits(prefix.b_value_bits);
-    if !(b_value.is_finite() && b_value > 0.0) {
-        bail!("decoded invalid b_value");
-    }
-
-    let record_profile = record_profile.context("record profile segment is missing")?;
-    let stream_byte_length = stream_byte_length.context("stream byte length segment is missing")?;
-    let payload_encoding = payload_encoding.context("payload encoding segment is missing")?;
-    let tone_spans = tone_spans.unwrap_or_default();
 
     match payload_encoding.as_str() {
         PAYLOAD_ENCODING_RGB => {
-            if !tone_spans.is_empty() {
-                bail!("rgb payload encoding must not include a toned carrier map");
-            }
-            if tone_field.is_some() {
-                bail!("rgb payload encoding must not include a tone field map");
-            }
-        }
-        PAYLOAD_ENCODING_TONED_V1 => {
-            if tone_spans.is_empty() {
-                bail!("toned-v1 payload encoding requires a toned carrier map");
-            }
-            if tone_field.is_some() {
-                bail!("toned-v1 payload encoding must not include a tone field map");
-            }
-            resolve_tone_spans(&tone_spans, Some(stream_byte_length))?;
+            ensure!(
+                tone_field.is_none(),
+                "rgb payload encoding must not include a tone field map"
+            );
         }
         PAYLOAD_ENCODING_TONED_V3 => {
-            if !tone_spans.is_empty() {
-                bail!("toned-v3 payload encoding must not include a toned carrier map");
-            }
-            let field = tone_field
+            let tf = tone_field
                 .as_ref()
                 .context("toned-v3 payload encoding requires a tone field map")?;
-            validate_tone_field(field, Some(stream_byte_length))?;
+            validate_tone_field(tf, Some(prefix.audio_byte_len))?;
         }
         other => bail!("unsupported canonical payload encoding {other}"),
     }
@@ -3186,77 +3185,253 @@ pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> 
     let descriptor = RecordDescriptor {
         version: prefix.version,
         checksum_protected: true,
-        b_value_bits: prefix.b_value_bits,
+        b_value_bits: b_value.to_bits(),
+        base_pitch_q16: prefix.base_pitch_q16,
         cut_inner_radius: prefix.cut_inner_radius,
-        silent_groove_b_value_bits: prefix.silent_groove_b_value_bits,
-        spiral_family: spiral_family.unwrap_or_default(),
-        spiral_clockwise: spiral_clockwise.unwrap_or(false),
+        silent_groove_b_value_bits: silent_b_value.to_bits(),
+        silent_pitch_q16: prefix.silent_pitch_q16,
+        fec_parity_len: prefix.fec_parity_len as u16,
+        spiral_family,
+        spiral_clockwise,
         record_profile,
-        stream_byte_length,
+        stream_byte_length: prefix.audio_byte_len,
         payload_encoding,
-        title: title.flatten(),
-        artist: artist.flatten(),
+        title,
+        artist,
         release_id,
-        catalog_number: catalog_number.flatten(),
-        label: label.flatten(),
-        artwork_credit: artwork_credit.flatten(),
-        canonical_url: canonical_url.flatten(),
+        catalog_number,
+        label,
+        artwork_credit,
+        canonical_url,
+        license,
         created_at,
         copyright_year,
-        copyright_holder: copyright_holder.flatten(),
+        copyright_holder,
         signed_release_reference,
         bsc_pointer,
-        tone_spans,
         tone_field,
+        seek_points,
+        waveform_overview,
+        encryption_params,
         cache_encryption,
         chain_anchor,
-        additional_signatures: additional_signatures.unwrap_or_default(),
-        isrcs: isrcs.unwrap_or_default(),
+        additional_signatures,
+        isrcs,
         upc,
         deferred_attestation,
-        silent_groove,
-        lead_out_geometry_revision: lead_out_geometry.unwrap_or(LEAD_OUT_GEOMETRY_REVISION_DRAFT04),
+        lead_out_geometry_revision: LEAD_OUT_GEOMETRY_REVISION,
         run_out_tone,
+        silent_groove,
+        playback_speed,
         playback_rpm_centi,
         side_topology,
         centre_hole,
         matrix_number,
         composition_copyright,
-        track_credits: track_credits.unwrap_or_default(),
+        track_credits,
+        press_isrcs,
+        press_upc,
+        release_date,
+        iswcs,
+        content_advisory,
+        genre,
+        language,
     };
-    // A deferred field is null or signed. A deferred field with no attestation
-    // over it makes the record malformed.
+
     validate_deferred_group(&descriptor)?;
     validate_signature_set(&descriptor)?;
-    Ok(descriptor)
+    Ok((descriptor, repaired_symbols))
+}
+
+pub fn decode_record_descriptor_bytes(bytes: &[u8]) -> Result<RecordDescriptor> {
+    decode_and_repair_record_descriptor_bytes(bytes).map(|(desc, _)| desc)
+}
+
+// ---------------------------------------------------------------------------
+// Partial-Stream & Raster Helpers
+// ---------------------------------------------------------------------------
+
+pub fn metadata_pixel_count_for_byte_length(byte_length: usize) -> usize {
+    byte_length
+        .saturating_mul(8)
+        .div_ceil(METADATA_BITS_PER_PIXEL as usize)
+}
+
+pub fn metadata_byte_capacity_for_pixel_count(pixel_count: usize) -> usize {
+    pixel_count.saturating_mul(METADATA_BITS_PER_PIXEL as usize) / 8
+}
+
+/// Returns the frozen IEC 60098 lead-out geometry revision (`4`).
+pub fn lead_out_geometry_revision_from_partial_stream(_bytes: &[u8]) -> u8 {
+    LEAD_OUT_GEOMETRY_REVISION
+}
+
+/// Reads `spiral_clockwise` directly from byte `5` of a partial `WVR1` stream.
+pub fn spiral_clockwise_from_partial_stream(bytes: &[u8]) -> Option<bool> {
+    if bytes.len() < 6 || bytes.get(0..4) != Some(RECORD_DESCRIPTOR_MAGIC.as_slice()) {
+        return None;
+    }
+    Some((bytes[5] & WVR1_FLAG_CLOCKWISE) != 0)
+}
+
+/// Scans `TAG_SPIRAL_MODULATION` (`0x03`) from a partial `WVR1` lead-in stream
+/// when a huge descriptor spills into the run-out trailer.
+pub fn spiral_family_from_partial_stream(bytes: &[u8]) -> Option<SpiralFamily> {
+    if bytes.len() <= RECORD_DESCRIPTOR_PREFIX_LENGTH
+        || bytes.get(0..4) != Some(RECORD_DESCRIPTOR_MAGIC.as_slice())
+    {
+        return None;
+    }
+    let core_len = usize::from(u16::from_be_bytes([bytes[8], bytes[9]]));
+    if core_len < 4 {
+        return None;
+    }
+    let core_end = (RECORD_DESCRIPTOR_PREFIX_LENGTH + core_len - 4).min(bytes.len());
+    let body = bytes.get(RECORD_DESCRIPTOR_PREFIX_LENGTH..core_end)?;
+    let mut offset = 0usize;
+    while offset < body.len() {
+        let tag = body[offset];
+        offset += 1;
+        let (len, vlen) = decode_varuint(body, offset, "partial tag len").ok()?;
+        offset += vlen;
+        let len = usize::try_from(len).ok()?;
+        let end = offset.checked_add(len)?;
+        if end > body.len() {
+            return None;
+        }
+        if tag == TAG_SPIRAL_MODULATION {
+            return decode_spiral_modulation(&body[offset..end]).ok();
+        }
+        if tag > TAG_SPIRAL_MODULATION {
+            return Some(SpiralFamily::Archimedean);
+        }
+        offset = end;
+    }
+    None
+}
+
+pub fn metadata_bytes_from_rgba(
+    rgba: &[u8],
+    indices: &[usize],
+    byte_length: usize,
+    label: &str,
+) -> Result<Vec<u8>> {
+    let pixel_count = metadata_pixel_count_for_byte_length(byte_length);
+    if indices.len() < pixel_count {
+        bail!("{label} spiral capacity is too small");
+    }
+
+    let bits = METADATA_BITS_PER_PIXEL;
+    let mut bytes = Vec::with_capacity(byte_length);
+    let mut acc = 0u32;
+    let mut acc_bits = 0u32;
+
+    for &pixel_index in indices.iter().take(pixel_count) {
+        let rgba_index = pixel_index
+            .checked_mul(4)
+            .context("metadata RGBA index overflow")?;
+        if rgba_index + 3 >= rgba.len() {
+            bail!("{label} spiral pixel index is outside RGBA buffer");
+        }
+        if rgba[rgba_index + 3] == 0 {
+            bail!("{label} spiral pixel is empty");
+        }
+        let level = metadata_level_from_rgb(
+            rgba[rgba_index],
+            rgba[rgba_index + 1],
+            rgba[rgba_index + 2],
+        );
+        acc = (acc << bits) | level;
+        acc_bits += bits;
+        while acc_bits >= 8 && bytes.len() < byte_length {
+            bytes.push((acc >> (acc_bits - 8)) as u8);
+            acc_bits -= 8;
+            acc &= (1 << acc_bits) - 1;
+        }
+    }
+
+    if bytes.len() < byte_length {
+        bail!("{label} spiral did not yield {byte_length} bytes");
+    }
+    Ok(bytes)
+}
+
+pub fn record_profile_code(record_profile: &str) -> Result<u8> {
+    match record_profile {
+        RECORD_PROFILE_SINGLE45 => Ok(RECORD_PROFILE_SINGLE45_CODE),
+        RECORD_PROFILE_LP => Ok(RECORD_PROFILE_LP_CODE),
+        RECORD_PROFILE_TEN => Ok(RECORD_PROFILE_TEN_CODE),
+        other => bail!("unsupported canonical record profile {other}"),
+    }
+}
+
+pub fn record_profile_from_code(code: u8) -> Result<String> {
+    match code {
+        RECORD_PROFILE_SINGLE45_CODE => Ok(RECORD_PROFILE_SINGLE45.to_string()),
+        RECORD_PROFILE_LP_CODE => Ok(RECORD_PROFILE_LP.to_string()),
+        RECORD_PROFILE_TEN_CODE => Ok(RECORD_PROFILE_TEN.to_string()),
+        other => bail!("unknown record profile code {other}"),
+    }
+}
+
+pub fn payload_encoding_code(payload_encoding: &str) -> Result<u8> {
+    match payload_encoding {
+        PAYLOAD_ENCODING_RGB => Ok(PAYLOAD_ENCODING_RGB_CODE),
+        PAYLOAD_ENCODING_TONED_V3 => Ok(PAYLOAD_ENCODING_TONED_V3_CODE),
+        other => bail!("unsupported canonical payload encoding {other}"),
+    }
+}
+
+pub fn payload_encoding_from_code(code: u8) -> Result<String> {
+    match code {
+        PAYLOAD_ENCODING_RGB_CODE => Ok(PAYLOAD_ENCODING_RGB.to_string()),
+        PAYLOAD_ENCODING_TONED_V3_CODE => Ok(PAYLOAD_ENCODING_TONED_V3.to_string()),
+        other => bail!("unknown payload encoding code {other}"),
+    }
+}
+
+const RELEASE_ID_TAGGED_PREFIX: &str = "rel_";
+const RELEASE_ID_ULID_TEXT_LENGTH: usize = 26;
+const CROCKFORD_BASE32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+pub fn release_id_to_bytes(text: &str) -> Result<[u8; RELEASE_ID_LENGTH]> {
+    let ulid_text = text
+        .strip_prefix(RELEASE_ID_TAGGED_PREFIX)
+        .context("release ID is missing the rel_ prefix")?;
+    if ulid_text.len() != RELEASE_ID_ULID_TEXT_LENGTH {
+        bail!("release ID must be 26 Crockford Base32 characters");
+    }
+    let mut bits: u128 = 0;
+    for (index, byte) in ulid_text.bytes().enumerate() {
+        let upper = byte.to_ascii_uppercase();
+        let digit = CROCKFORD_BASE32
+            .iter()
+            .position(|&candidate| candidate == upper)
+            .context("release ID contains a non-canonical Crockford Base32 character")?;
+        if index == 0 && digit > 7 {
+            bail!("release ID exceeds the 128-bit ULID range");
+        }
+        bits = (bits << 5) | digit as u128;
+    }
+    Ok(bits.to_be_bytes())
+}
+
+pub fn release_id_to_text(bytes: [u8; RELEASE_ID_LENGTH]) -> String {
+    let mut value = u128::from_be_bytes(bytes);
+    let mut chars = [b'0'; RELEASE_ID_ULID_TEXT_LENGTH];
+    for index in (0..RELEASE_ID_ULID_TEXT_LENGTH).rev() {
+        chars[index] = CROCKFORD_BASE32[(value & 0x1f) as usize];
+        value >>= 5;
+    }
+    let mut text =
+        String::with_capacity(RELEASE_ID_TAGGED_PREFIX.len() + RELEASE_ID_ULID_TEXT_LENGTH);
+    text.push_str(RELEASE_ID_TAGGED_PREFIX);
+    text.push_str(std::str::from_utf8(&chars).expect("Crockford Base32 alphabet is ASCII"));
+    text
 }
 
 pub fn compute_descriptor_crc32(bytes: &[u8]) -> u32 {
     record_core::crc32_ieee(bytes)
-}
-
-fn decode_optional_text(payload: &[u8], label: &str) -> Result<Option<String>> {
-    if payload.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(decode_text(payload, label)?))
-}
-
-fn decode_text(payload: &[u8], label: &str) -> Result<String> {
-    let value = String::from_utf8(payload.to_vec())
-        .with_context(|| format!("record descriptor {label} is not valid UTF-8"))?;
-    if value.chars().any(char::is_control) {
-        bail!("record descriptor {label} contains control characters");
-    }
-    Ok(value)
-}
-
-fn assign_once<T>(destination: &mut Option<T>, value: T, label: &str) -> Result<()> {
-    if destination.is_some() {
-        bail!("duplicate {label} segment");
-    }
-    *destination = Some(value);
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -3283,77 +3458,20 @@ impl<'a> ByteCursor<'a> {
         Ok(value)
     }
 
-    fn read_slice(&mut self, len: usize, label: &str) -> Result<&'a [u8]> {
-        let end = self
-            .offset
-            .checked_add(len)
-            .with_context(|| format!("{label} offset overflow"))?;
-        let slice = self
-            .bytes
-            .get(self.offset..end)
-            .with_context(|| format!("{label} is truncated"))?;
-        self.offset = end;
-        Ok(slice)
-    }
-
-    fn read_rgb(&mut self, label: &str) -> Result<[u8; 3]> {
-        Ok([
-            self.read_u8(label)?,
-            self.read_u8(label)?,
-            self.read_u8(label)?,
-        ])
-    }
-
     fn read_u16be(&mut self, label: &str) -> Result<u16> {
-        let end = self
-            .offset
-            .checked_add(2)
-            .with_context(|| format!("{label} offset overflow"))?;
-        let bytes = self
-            .bytes
-            .get(self.offset..end)
-            .with_context(|| format!("{label} is truncated"))?;
-        self.offset = end;
-        Ok(u16::from_be_bytes(
-            bytes.try_into().expect("length checked"),
-        ))
+        let bytes = self.read_bytes(2, label)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn read_u32be(&mut self, label: &str) -> Result<u32> {
+        let bytes = self.read_bytes(4, label)?;
+        Ok(u32::from_be_bytes(bytes.try_into().unwrap()))
     }
 
     fn read_varuint(&mut self, label: &str) -> Result<u64> {
-        let start = self.offset;
-        let mut value = 0u64;
-        let mut shift = 0u32;
-
-        for byte_index in 0..10 {
-            let byte = self.read_u8(label)?;
-            let payload = u64::from(byte & 0x7f);
-
-            if shift == 63 && payload > 1 {
-                bail!("{label} exceeds u64 range");
-            }
-
-            value |= payload
-                .checked_shl(shift)
-                .with_context(|| format!("{label} shift overflow"))?;
-
-            if byte & 0x80 == 0 {
-                let consumed = self.offset - start;
-                if consumed > 1 {
-                    let minimum = 1u64 << (7 * (consumed - 1));
-                    if value < minimum {
-                        bail!("{label} uses non-canonical overlong varuint encoding");
-                    }
-                }
-                return Ok(value);
-            }
-
-            shift += 7;
-            if byte_index == 9 {
-                bail!("{label} exceeds ten-byte varuint limit");
-            }
-        }
-
-        unreachable!()
+        let (val, consumed) = decode_varuint(self.bytes, self.offset, label)?;
+        self.offset += consumed;
+        Ok(val)
     }
 
     fn read_bytes(&mut self, length: usize, label: &str) -> Result<&'a [u8]> {
@@ -3368,715 +3486,276 @@ impl<'a> ByteCursor<'a> {
         self.offset = end;
         Ok(bytes)
     }
+
+    fn read_var_str(&mut self, label: &str) -> Result<String> {
+        let len = usize::try_from(self.read_varuint(&format!("{label} len"))?)?;
+        ensure!(len > 0, "{label} must not be empty");
+        let slice = self.read_bytes(len, label)?;
+        let s = std::str::from_utf8(slice).with_context(|| format!("{label} is not UTF-8"))?;
+        ensure!(
+            !s.chars().any(char::is_control),
+            "{label} contains control characters"
+        );
+        Ok(s.to_owned())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-    /// A minimal valid BRD1 payload, plus whatever extra segments are asked
-    /// for. Built by hand because the encoder lives in `record-cut`.
-    fn descriptor_bytes(extra: &[(u8, Vec<u8>)]) -> Vec<u8> {
-        let mut body = Vec::new();
-        let mut segments: u16 = 0;
-        let mut push = |body: &mut Vec<u8>, kind: u8, payload: &[u8], segments: &mut u16| {
-            body.push(kind);
-            body.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-            body.extend_from_slice(payload);
-            *segments += 1;
-        };
-        push(
-            &mut body,
-            SEGMENT_DESCRIPTOR_CRC32,
-            &0u32.to_be_bytes(),
-            &mut segments,
-        );
-        push(
-            &mut body,
-            SEGMENT_STREAM_BYTE_LENGTH,
-            &4096u32.to_be_bytes(),
-            &mut segments,
-        );
-        push(
-            &mut body,
-            SEGMENT_RECORD_PROFILE,
-            &[RECORD_PROFILE_SINGLE45_CODE],
-            &mut segments,
-        );
-        push(
-            &mut body,
-            SEGMENT_PAYLOAD_ENCODING,
-            &[PAYLOAD_ENCODING_RGB_CODE],
-            &mut segments,
-        );
-        push(&mut body, SEGMENT_TITLE, b"Title", &mut segments);
-        for (kind, payload) in extra {
-            push(&mut body, *kind, payload, &mut segments);
-        }
-
-        let payload_len = RECORD_DESCRIPTOR_PREFIX_LENGTH + body.len();
-        let mut full = Vec::with_capacity(payload_len);
-        full.extend_from_slice(RECORD_DESCRIPTOR_MAGIC);
-        full.push(RECORD_DESCRIPTOR_VERSION);
-        full.extend_from_slice(&(payload_len as u16).to_be_bytes());
-        full.extend_from_slice(&segments.to_be_bytes());
-        full.extend_from_slice(&(body.len() as u16).to_be_bytes());
-        full.extend_from_slice(&1.0f64.to_bits().to_be_bytes());
-        // A cut that reached the label leaves no silent groove band, and therefore
-        // no feed.
-        full.extend_from_slice(&0u16.to_be_bytes());
-        full.extend_from_slice(&0f64.to_bits().to_be_bytes());
-        full.extend_from_slice(&body);
-
-        let crc = compute_descriptor_crc32(&full);
-        let crc_at = RECORD_DESCRIPTOR_PREFIX_LENGTH + 3;
-        full[crc_at..crc_at + 4].copy_from_slice(&crc.to_be_bytes());
-        full
-    }
-
-    #[test]
-    fn unknown_segments_are_skipped_rather_than_refused() {
-        let bytes = descriptor_bytes(&[(200, vec![9, 9, 9, 9])]);
-        let descriptor = decode_record_descriptor_bytes(&bytes)
-            .expect("a descriptor carrying an unknown segment still decodes");
-        assert_eq!(descriptor.title.as_deref(), Some("Title"));
-        assert_eq!(descriptor.stream_byte_length, 4096);
-    }
-
-    #[test]
-    fn a_corrupt_unknown_segment_still_fails_the_crc() {
-        let mut bytes = descriptor_bytes(&[(200, vec![9, 9, 9, 9])]);
-        // The last byte of the unknown segment's payload.
-        let last = bytes.len() - 1;
-        bytes[last] ^= 0xff;
-        let error = decode_record_descriptor_bytes(&bytes)
-            .expect_err("corruption anywhere in the payload must fail");
-        assert!(
-            error.to_string().contains("CRC32"),
-            "unexpected error: {error}"
-        );
-    }
-
-    fn test_descriptor(secret: Vec<u8>) -> RecordDescriptor {
-        RecordDescriptor {
-            run_out_tone: None,
-            spiral_clockwise: true,
-            version: RECORD_DESCRIPTOR_VERSION,
-            checksum_protected: true,
-            b_value_bits: 1.0f64.to_bits(),
-            cut_inner_radius: 0,
-            silent_groove_b_value_bits: 0,
-            spiral_family: SpiralFamily::Archimedean,
-            record_profile: RECORD_PROFILE_SINGLE45.to_string(),
-            stream_byte_length: 4096,
-            payload_encoding: PAYLOAD_ENCODING_RGB.to_string(),
-            title: Some("Title".to_string()),
-            artist: Some("Artist".to_string()),
-            release_id: Some([0x11; RELEASE_ID_LENGTH]),
-            catalog_number: Some("CAT-1".to_string()),
-            label: Some("Label".to_string()),
-            artwork_credit: Some("Credit".to_string()),
-            canonical_url: Some("https://example.invalid/release".to_string()),
-            created_at: Some(1_700_000_000),
-            copyright_year: Some(2006),
-            copyright_holder: Some("Artist".to_string()),
-            signed_release_reference: None,
-            bsc_pointer: Some(vec![1, 2, 3, 4]),
-            tone_spans: Vec::new(),
-            tone_field: None,
-            cache_encryption: Some(CacheEncryptionDescriptor {
-                version: CACHE_ENCRYPTION_DESCRIPTOR_VERSION,
-                algorithm: CacheEncryptionAlgorithm::XChaCha20Poly1305,
-                key_derivation: CacheKeyDerivation::HkdfSha256,
-                secret,
-            }),
-            chain_anchor: None,
-            additional_signatures: Vec::new(),
-            isrcs: Vec::new(),
-            upc: None,
-            deferred_attestation: None,
-            silent_groove: None,
-            lead_out_geometry_revision: LEAD_OUT_GEOMETRY_REVISION,
-            playback_rpm_centi: None,
-            side_topology: None,
-            centre_hole: None,
-            matrix_number: None,
-            composition_copyright: None,
-            track_credits: Vec::new(),
-        }
-    }
-
-    fn reference(key: &str, commitment: [u8; 32]) -> SignedReleaseReference {
-        SignedReleaseReference {
-            version: SIGNED_RELEASE_REFERENCE_VERSION,
-            release_commitment_sha256: commitment,
-            key_id: key.as_bytes().to_vec(),
-            signature: vec![7; SIGNED_RELEASE_REFERENCE_SIGNATURE_LENGTH],
-        }
-    }
-
-    #[test]
-    fn isrc_normalizes_to_twelve_characters() {
-        assert_eq!(
-            normalize_isrc("gb-abc-24-00001").expect("a well formed ISRC"),
-            "GBABC2400001"
-        );
-        assert!(normalize_isrc("GBABC240000").is_err(), "too short");
-        assert!(
-            normalize_isrc("1BABC2400001").is_err(),
-            "country is letters"
-        );
-        assert!(normalize_isrc("GBABCX400001").is_err(), "year is digits");
-    }
-
-    #[test]
-    fn isrcs_round_trip_in_track_order() {
-        let isrcs = vec![
-            TrackIsrc {
-                track_index: 3,
-                code: "GBABC2400004".to_string(),
-            },
-            TrackIsrc {
-                track_index: 0,
-                code: "gb-abc-24-00001".to_string(),
-            },
-        ];
-        let encoded = encode_isrc_segment(&isrcs).expect("encodes");
-        let decoded = decode_isrc_segment(&encoded).expect("decodes");
-        assert_eq!(decoded[0].track_index, 0);
-        assert_eq!(decoded[0].code, "GBABC2400001");
-        assert_eq!(decoded[1].track_index, 3);
-    }
-
-    #[test]
-    fn two_isrcs_cannot_claim_one_track() {
-        let isrcs = vec![
-            TrackIsrc {
-                track_index: 1,
-                code: "GBABC2400001".to_string(),
-            },
-            TrackIsrc {
-                track_index: 1,
-                code: "GBABC2400002".to_string(),
-            },
-        ];
-        assert!(encode_isrc_segment(&isrcs).is_err());
-    }
-
-    #[test]
-    fn barcodes_are_checked_by_their_last_digit() {
-        // A real EAN-13 check digit, and the same barcode with it wrong.
-        assert_eq!(
-            normalize_upc("5-060204-800016").expect("valid"),
-            "5060204800016"
-        );
-        assert!(normalize_upc("5060204800017").is_err(), "check digit");
-        assert!(normalize_upc("50602048000").is_err(), "wrong length");
-    }
-
-    #[test]
-    fn a_deferred_field_is_null_or_signed() {
-        let mut descriptor = test_descriptor(vec![0x11; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        descriptor.upc = Some("5060204800016".to_string());
-        assert!(
-            validate_deferred_group(&descriptor).is_err(),
-            "a barcode with nothing signing it is malformed"
-        );
-
-        descriptor.deferred_attestation = Some(reference("yl.vin", [1; 32]));
-        validate_deferred_group(&descriptor).expect("signed, so well formed");
-
-        descriptor.upc = None;
-        descriptor.isrcs.clear();
-        descriptor.chain_anchor = None;
-        assert!(
-            validate_deferred_group(&descriptor).is_err(),
-            "an attestation with nothing to sign is malformed"
-        );
-    }
-
-    #[test]
-    fn the_deferred_group_is_outside_what_the_press_signed() {
-        let base = test_descriptor(vec![0x11; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let pressed = descriptor_commitment(&base).expect("commits");
-
-        let mut anchored = base.clone();
-        anchored.chain_anchor = Some(vec![9; 32]);
-        anchored.upc = Some("5060204800016".to_string());
-        anchored.deferred_attestation = Some(reference("yl.vin", [1; 32]));
-        assert_eq!(
-            pressed,
-            descriptor_commitment(&anchored).expect("commits"),
-            "anchoring a release must not disturb what was pressed"
-        );
-
-        let mut retitled = base.clone();
-        retitled.title = Some("Another name".to_string());
-        assert_ne!(
-            pressed,
-            descriptor_commitment(&retitled).expect("commits"),
-            "a pressed record's own words are inside the commitment"
-        );
-
-        let mut recut = base.clone();
-        recut.b_value_bits = 2.0f64.to_bits();
-        assert_ne!(
-            pressed,
-            descriptor_commitment(&recut).expect("commits"),
-            "the geometry it was cut at is inside the commitment too"
-        );
-    }
-
-    #[test]
-    fn a_release_may_be_signed_by_more_than_one_party() {
-        let mut descriptor = test_descriptor(vec![0x11; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let commitment = [4; 32];
-        descriptor.signed_release_reference = Some(reference("artist", commitment));
-        descriptor.additional_signatures = vec![reference("yl.vin", commitment)];
-        validate_signature_set(&descriptor).expect("artist and yl.vin, over one commitment");
-
-        descriptor.additional_signatures = vec![reference("artist", commitment)];
-        assert!(
-            validate_signature_set(&descriptor).is_err(),
-            "one key, one signature"
-        );
-
-        descriptor.additional_signatures = vec![reference("yl.vin", [5; 32])];
-        assert!(
-            validate_signature_set(&descriptor).is_err(),
-            "every signature is over the same commitment"
-        );
-
-        descriptor.signed_release_reference = None;
-        descriptor.additional_signatures = vec![reference("yl.vin", commitment)];
-        assert!(
-            validate_signature_set(&descriptor).is_err(),
-            "there is nothing for them to join"
-        );
-    }
-
-    fn test_context() -> CacheEncryptionContext {
-        CacheEncryptionContext {
-            protocol_version: 1,
-            cache_format_version: 1,
-            cache_store_name: "opus-chunks".to_string(),
-            cache_key: "0123456789abcdef".to_string(),
-            chunk_index: 7,
-            packet_offset: 2048,
-            plaintext_length: 12,
-            codec_identifier: "soundkit_opus_packets".to_string(),
-        }
-    }
-
-    #[test]
-    fn record_profile_codes_round_trip() {
-        assert_eq!(record_profile_code("single45").unwrap(), 0);
-        assert_eq!(record_profile_code("lp").unwrap(), 1);
-        assert_eq!(record_profile_code("ten").unwrap(), 2);
-        assert_eq!(record_profile_code("single45vintage").unwrap(), 3);
-        assert_eq!(record_profile_from_code(0).unwrap(), "single45");
-        assert_eq!(record_profile_from_code(1).unwrap(), "lp");
-        assert_eq!(record_profile_from_code(2).unwrap(), "ten");
-        assert_eq!(record_profile_from_code(3).unwrap(), "single45vintage");
-        assert!(record_profile_from_code(4).is_err());
-    }
-
-    #[test]
-    fn payload_encoding_codes_round_trip() {
-        assert_eq!(payload_encoding_code("rgb").unwrap(), 0);
-        assert_eq!(payload_encoding_code("toned-v1").unwrap(), 1);
-        assert!(payload_encoding_code("toned-v2").is_err());
-        assert_eq!(payload_encoding_code("toned-v3").unwrap(), 3);
-        assert_eq!(payload_encoding_from_code(0).unwrap(), "rgb");
-        assert_eq!(payload_encoding_from_code(1).unwrap(), "toned-v1");
-        assert!(payload_encoding_from_code(2).is_err());
-        assert_eq!(payload_encoding_from_code(3).unwrap(), "toned-v3");
-        assert!(payload_encoding_from_code(4).is_err());
-    }
-
-    #[test]
-    fn release_id_text_round_trips_through_bytes() {
-        let bytes = [
-            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60,
-            0x70, 0x80,
-        ];
-        let text = release_id_to_text(bytes);
-        assert!(text.starts_with("rel_"));
-        assert_eq!(text.len(), 4 + 26);
-        assert_eq!(release_id_to_bytes(&text).unwrap(), bytes);
-    }
-
-    #[test]
-    fn release_id_rejects_missing_prefix() {
-        assert!(release_id_to_bytes("01ARZ3NDEKTSV4RRFFQ69G5FAV").is_err());
-    }
-
-    #[test]
-    fn release_id_rejects_values_above_the_ulid_range() {
-        assert!(release_id_to_bytes("rel_Z1ARZ3NDEKTSV4RRFFQ69G5FAV").is_err());
-    }
-
-    #[test]
-    fn release_id_accepts_the_maximum_canonical_ulid() {
-        let text = "rel_7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
-        let bytes = release_id_to_bytes(text).unwrap();
-        assert_eq!(release_id_to_text(bytes), text);
-    }
-
-    #[test]
-    fn binary_reference_round_trips_through_decoder() {
-        let mut bytes = Vec::new();
-        bytes.push(SIGNED_RELEASE_REFERENCE_VERSION);
-        bytes.extend_from_slice(&[0x11; 32]);
-        bytes.extend_from_slice(&3u16.to_be_bytes());
-        bytes.extend_from_slice(b"key");
-        bytes.extend_from_slice(&[0x22; 64]);
-
-        let decoded = decode_signed_release_reference(&bytes).unwrap();
-        assert_eq!(decoded.release_commitment_sha256, [0x11; 32]);
-        assert_eq!(decoded.key_id, b"key");
-        assert_eq!(decoded.signature, vec![0x22; 64]);
-    }
-    #[test]
-    fn toned_carrier_map_round_trips() {
-        let spans = vec![
-            ToneSpanDescriptor {
-                byte_length: 1024,
-                base: [255, 192, 203],
-                luma_tolerance: 16,
-                bits_per_pixel: 21,
-                ordering: ToneOrdering::ChromaProximity,
-            },
-            ToneSpanDescriptor {
-                byte_length: 513,
-                base: [20, 40, 80],
-                luma_tolerance: 8,
-                bits_per_pixel: 18,
-                ordering: ToneOrdering::BaseProximity,
-            },
-        ];
-
-        let bytes = encode_toned_carrier_map(&spans, Some(1537)).unwrap();
-        let decoded = decode_toned_carrier_map(&bytes, Some(1537)).unwrap();
-
-        assert_eq!(decoded, spans);
-    }
-
-    #[test]
-    fn tone_field_map_round_trips() {
-        // 32x32 Brotli-compressed 5-bit field
-        let cells: Vec<[u8; 3]> = (0..1024)
+    fn sample_descriptor() -> RecordDescriptor {
+        let b = pitch_per_turn_q16_to_b_value(131_072);
+        let cells: Vec<[u8; 3]> = (0..16 * 16)
             .map(|i| {
-                let q = |v: usize| bytes2rgb::dequantize_5bit(bytes2rgb::quantize_5bit((v & 255) as u8));
-                [q(i * 3), q(i * 5 + 40), q(i * 7 + 90)]
+                let gx = (i % 16) as u8;
+                let gy = (i / 16) as u8;
+                [
+                    bytes2rgb::dequantize_5bit(bytes2rgb::quantize_5bit(gx * 16)),
+                    bytes2rgb::dequantize_5bit(bytes2rgb::quantize_5bit(gy * 16)),
+                    bytes2rgb::dequantize_5bit(bytes2rgb::quantize_5bit(140)),
+                ]
             })
             .collect();
-        let field = ToneFieldDescriptor {
-            grid_size: 32,
-            bits_per_pixel: 16,
-            feedback_q8: 168,
-            gap_lightness_q8: 24,
-            raw_8bit_cells: false,
-            cells,
-            gap_switch_offsets: vec![40_000, 42_500],
-        };
-        let encoded = encode_tone_field_map(&field, Some(100_000)).unwrap();
-        let decoded = decode_tone_field_map(&encoded, Some(100_000)).unwrap();
-        assert_eq!(decoded, field);
-        assert!(decode_tone_field_map(&encoded, Some(42_000)).is_err());
-
-        // 1x1 raw 8-bit solid field
-        let solid = ToneFieldDescriptor {
-            grid_size: 1,
-            bits_per_pixel: 18,
-            feedback_q8: 168,
-            gap_lightness_q8: 0,
-            raw_8bit_cells: true,
-            cells: vec![[255, 37, 130]],
-            gap_switch_offsets: vec![],
-        };
-        let solid_bytes = encode_tone_field_map(&solid, Some(50_000)).unwrap();
-        assert_eq!(decode_tone_field_map(&solid_bytes, Some(50_000)).unwrap(), solid);
-
-        let plain = test_descriptor(vec![0xAA; 32]);
-        let mut fielded = plain.clone();
-        fielded.tone_field = Some(solid);
-        assert_ne!(
-            signed_descriptor_identity_bytes(&plain).unwrap(),
-            signed_descriptor_identity_bytes(&fielded).unwrap()
-        );
-    }
-
-    #[test]
-    fn toned_offsets_are_derived() {
-        let spans = vec![
-            ToneSpanDescriptor {
-                byte_length: 5,
-                base: [1, 2, 3],
-                luma_tolerance: 0,
-                bits_per_pixel: 8,
-                ordering: ToneOrdering::BaseProximity,
+        RecordDescriptor {
+            version: RECORD_DESCRIPTOR_VERSION,
+            checksum_protected: true,
+            b_value_bits: b.to_bits(),
+            base_pitch_q16: 131_072,
+            cut_inner_radius: 175,
+            silent_groove_b_value_bits: b.to_bits(),
+            silent_pitch_q16: 131_072,
+            fec_parity_len: 64,
+            spiral_family: SpiralFamily::LoudnessVariPitch {
+                depth: 0.25,
+                contour: vec![1, 3, 12, 15, 4, 9, 14],
             },
-            ToneSpanDescriptor {
-                byte_length: 7,
-                base: [4, 5, 6],
-                luma_tolerance: 1,
-                bits_per_pixel: 4,
-                ordering: ToneOrdering::ChromaProximity,
-            },
-        ];
-
-        let resolved = resolve_tone_spans(&spans, Some(12)).unwrap();
-        assert_eq!(resolved[0].byte_offset, 0);
-        assert_eq!(resolved[1].byte_offset, 5);
-        assert_eq!(resolved[0].pixel_count, 5);
-        assert_eq!(resolved[1].pixel_offset, 5);
-        assert_eq!(resolved[1].pixel_count, 14);
-    }
-
-    #[test]
-    fn toned_map_rejects_overlong_varuint() {
-        let bytes = [
-            TONED_CARRIER_MAP_VERSION,
-            0,
-            1,
-            0x81,
-            0x00,
-            0,
-            0,
-            0,
-            0,
-            8,
-            TONED_ORDERING_BASE_PROXIMITY,
-        ];
-        assert!(decode_toned_carrier_map(&bytes, None).is_err());
-    }
-
-    #[test]
-    fn cache_encryption_descriptor_round_trips_through_json() {
-        let descriptor = CacheEncryptionDescriptor {
-            version: CACHE_ENCRYPTION_DESCRIPTOR_VERSION,
-            algorithm: CacheEncryptionAlgorithm::XChaCha20Poly1305,
-            key_derivation: CacheKeyDerivation::HkdfSha256,
-            secret: vec![7u8; CACHE_ENCRYPTION_SECRET_LENGTH],
-        };
-        let json = serde_json::to_string(&descriptor).unwrap();
-        let decoded: CacheEncryptionDescriptor = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded, descriptor);
-    }
-
-    #[test]
-    fn cache_encryption_secret_must_be_32_bytes() {
-        let mut descriptor = CacheEncryptionDescriptor {
-            version: CACHE_ENCRYPTION_DESCRIPTOR_VERSION,
-            algorithm: CacheEncryptionAlgorithm::XChaCha20Poly1305,
-            key_derivation: CacheKeyDerivation::HkdfSha256,
-            secret: vec![0u8; 31],
-        };
-        assert!(descriptor.validate().is_err());
-        descriptor.secret = vec![0u8; 32];
-        assert!(descriptor.validate().is_ok());
-    }
-
-    #[test]
-    fn cache_encryption_descriptor_rejects_malformed_base64url() {
-        let json = r#"{"version":1,"algorithm":"xchacha20-poly1305","keyDerivation":"hkdf-sha256","secret":"not base64"}"#;
-        assert!(serde_json::from_str::<CacheEncryptionDescriptor>(json).is_err());
-    }
-
-    #[test]
-    fn cache_encryption_descriptor_rejects_wrong_secret_length() {
-        let json = format!(
-            r#"{{"version":1,"algorithm":"xchacha20-poly1305","keyDerivation":"hkdf-sha256","secret":"{}"}}"#,
-            URL_SAFE_NO_PAD.encode([1u8; 31])
-        );
-        let parsed: CacheEncryptionDescriptor = serde_json::from_str(&json).unwrap();
-        assert!(parsed.validate().is_err());
-    }
-
-    #[test]
-    fn old_descriptors_without_cache_encryption_still_decode() {
-        let descriptor = test_descriptor(vec![9u8; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let json = serde_json::to_string(&descriptor).unwrap();
-        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
-        value.as_object_mut().unwrap().remove("cacheEncryption");
-        let decoded: RecordDescriptor = serde_json::from_value(value).unwrap();
-        assert!(decoded.cache_encryption.is_none());
-    }
-
-    #[test]
-    fn cache_encryption_key_derivation_is_stable_and_bindable() {
-        let descriptor = test_descriptor(vec![1u8; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let key_a = derive_cache_encryption_key(&descriptor).unwrap();
-        let key_b = derive_cache_encryption_key(&descriptor).unwrap();
-        assert_eq!(key_a, key_b);
-
-        let mut other_secret = descriptor.clone();
-        other_secret.cache_encryption.as_mut().unwrap().secret =
-            vec![2u8; CACHE_ENCRYPTION_SECRET_LENGTH];
-        assert_ne!(key_a, derive_cache_encryption_key(&other_secret).unwrap());
-
-        let mut other_record = descriptor.clone();
-        other_record.release_id = Some([0x22; RELEASE_ID_LENGTH]);
-        assert_ne!(key_a, derive_cache_encryption_key(&other_record).unwrap());
-    }
-
-    #[test]
-    fn cache_encryption_envelope_round_trips() {
-        let descriptor = test_descriptor(vec![3u8; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let context = test_context();
-        let plaintext = b"opus-packets";
-        let envelope = encrypt_cache_envelope(&descriptor, &context, plaintext).unwrap();
-        let decrypted = decrypt_cache_envelope(&descriptor, &context, &envelope).unwrap();
-        assert_eq!(decrypted, plaintext);
-    }
-
-    #[test]
-    fn cache_encryption_envelope_rejects_tampering() {
-        let descriptor = test_descriptor(vec![5u8; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let context = test_context();
-        let plaintext = b"opus-packets";
-        let mut envelope = encrypt_cache_envelope(&descriptor, &context, plaintext).unwrap();
-
-        envelope[CacheEncryptionEnvelope::HEADER_LENGTH] ^= 1;
-        assert!(decrypt_cache_envelope(&descriptor, &context, &envelope).is_err());
-
-        let mut nonce_tampered = encrypt_cache_envelope(&descriptor, &context, plaintext).unwrap();
-        nonce_tampered[60] ^= 1;
-        assert!(decrypt_cache_envelope(&descriptor, &context, &nonce_tampered).is_err());
-
-        let mut binding_tampered =
-            encrypt_cache_envelope(&descriptor, &context, plaintext).unwrap();
-        binding_tampered[8] ^= 1;
-        assert!(decrypt_cache_envelope(&descriptor, &context, &binding_tampered).is_err());
-    }
-
-    #[test]
-    fn cache_encryption_nonce_is_deterministic_and_content_bound() {
-        let descriptor = test_descriptor(vec![9u8; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let context = test_context();
-        let plaintext = b"opus-packets";
-
-        let envelope_a = encrypt_cache_envelope(&descriptor, &context, plaintext).unwrap();
-        let envelope_b = encrypt_cache_envelope(&descriptor, &context, plaintext).unwrap();
-        assert_eq!(
-            envelope_a, envelope_b,
-            "same (record, plaintext, context) must produce byte-identical envelopes"
-        );
-
-        let other_plaintext = b"opus-packet$";
-        assert_eq!(other_plaintext.len(), plaintext.len());
-        let envelope_c = encrypt_cache_envelope(&descriptor, &context, other_plaintext).unwrap();
-        assert_ne!(
-            envelope_a, envelope_c,
-            "different plaintext must not reuse the same nonce/ciphertext"
-        );
-    }
-
-    #[test]
-    fn cache_encryption_record_binding_hash_hex_differs_per_record() {
-        let descriptor_a = test_descriptor(vec![1u8; CACHE_ENCRYPTION_SECRET_LENGTH]);
-        let mut descriptor_b = descriptor_a.clone();
-        descriptor_b.release_id = Some([0x33; RELEASE_ID_LENGTH]);
-
-        let hash_a = cache_encryption_record_binding_hash_hex(&descriptor_a).unwrap();
-        let hash_b = cache_encryption_record_binding_hash_hex(&descriptor_b).unwrap();
-        assert_eq!(hash_a.len(), 64);
-        assert_ne!(hash_a, hash_b);
-    }
-
-    #[test]
-    fn every_level_decodes_from_2bit_rgb_lsb() {
-        for r in 0u8..4 {
-            for g in 0u8..4 {
-                for b in 0u8..4 {
-                    let expected = (u32::from(r) << 4) | (u32::from(g) << 2) | u32::from(b);
-                    assert_eq!(metadata_level_from_rgb(120 + r, 64 + g, 200 + b), expected);
-                }
-            }
+            spiral_clockwise: false,
+            record_profile: RECORD_PROFILE_SINGLE45.to_owned(),
+            stream_byte_length: 48_000,
+            payload_encoding: PAYLOAD_ENCODING_TONED_V3.to_owned(),
+            title: Some("Midnight Dubplate".to_owned()),
+            artist: Some("Wavey Sound System".to_owned()),
+            release_id: Some(release_id_to_bytes("rel_01JXWQ7H6K8V4Z2T9M3N5C1BPA").unwrap()),
+            catalog_number: Some("WV-001".to_owned()),
+            label: Some("Wavey Records".to_owned()),
+            artwork_credit: Some("Studio 576".to_owned()),
+            canonical_url: Some("https://yl.vin/k7m3p-9tx4q-1".to_owned()),
+            license: Some("CC-BY-NC-4.0".to_owned()),
+            created_at: Some(1_765_000_000),
+            copyright_year: Some(2026),
+            copyright_holder: Some("Wavey Inc".to_owned()),
+            signed_release_reference: None,
+            bsc_pointer: None,
+            tone_field: Some(ToneFieldDescriptor {
+                grid_size: 16,
+                bits_per_pixel: 18,
+                feedback_q8: 168,
+                gap_lightness_q8: 24,
+                raw_8bit_cells: false,
+                cells,
+                gap_switch_offsets: vec![12_000, 15_000],
+            }),
+            seek_points: vec![
+                SeekCheckpoint {
+                    sample_pts: 0,
+                    byte_offset: 0,
+                    radius_q7: 277 * 128,
+                },
+                SeekCheckpoint {
+                    sample_pts: 64_000 * 10,
+                    byte_offset: 15_000,
+                    radius_q7: 220 * 128,
+                },
+            ],
+            waveform_overview: Some(vec![10, 40, 120, 240, 180, 90]),
+            encryption_params: None,
+            cache_encryption: None,
+            chain_anchor: None,
+            additional_signatures: vec![],
+            isrcs: vec![],
+            upc: None,
+            deferred_attestation: None,
+            lead_out_geometry_revision: LEAD_OUT_GEOMETRY_REVISION,
+            run_out_tone: Some([24, 24, 28]),
+            silent_groove: None,
+            playback_speed: Some(PlaybackSpeed::Rpm45),
+            playback_rpm_centi: Some(4500),
+            side_topology: Some(SideTopology {
+                side: "A".to_owned(),
+                disc_number: 1,
+                disc_count: 1,
+                set_id: None,
+            }),
+            centre_hole: Some(CentreHoleKind::SmallSpindle),
+            matrix_number: Some("WV-001-A1".to_owned()),
+            composition_copyright: Some(CompositionCopyright {
+                year: 2026,
+                holder: "Wavey Publishing".to_owned(),
+            }),
+            track_credits: vec![TrackCredit {
+                track_index: 0,
+                artist: Some("Wavey Sound System".to_owned()),
+                credits: Some("Cut at 45 RPM".to_owned()),
+            }],
+            press_isrcs: vec![],
+            press_upc: None,
+            release_date: Some("2026-12-13".to_owned()),
+            iswcs: vec![TrackIswc {
+                track_index: 0,
+                code: "T0345246801".to_owned(),
+            }],
+            content_advisory: Some(ContentAdvisory::Clean),
+            genre: Some("UK Garage".to_owned()),
+            language: Some("en-GB".to_owned()),
         }
     }
 
     #[test]
-    fn six_bit_coding_carries_more_bits_than_the_nibble_encoding_it_replaced() {
-        assert!(
-            METADATA_BITS_PER_PIXEL > 4,
-            "six bits per pixel is what pays for the shorter run-out"
-        );
-        let pixels = 5197; // single45 lead-in + two-turn run-out
-        let was_four_turn_nibble = 7138 / 2; // the original band, at 4 bits/px
-        assert!(
-            metadata_byte_capacity_for_pixel_count(pixels) >= was_four_turn_nibble,
-            "capacity must not fall below the four-turn nibble encoding"
-        );
-    }
-}
+    fn wvr1_round_trips_without_brotli_and_stays_compact() {
+        let mut desc = sample_descriptor();
+        let press_hash = descriptor_commitment(&desc).unwrap();
+        desc.signed_release_reference = Some(SignedReleaseReference::ed25519(
+            press_hash,
+            b"key_press_01".to_vec(),
+            vec![0xAA; 64],
+        ));
 
-#[cfg(test)]
-mod lead_out_geometry_tests {
-    use super::*;
+        let wire = encode_record_descriptor_bytes(&desc).unwrap();
+        assert_eq!(&wire[0..4], b"WVR1");
+        assert!(wire.len() < 700, "expected compact WVR1 < 700 B, got {} B", wire.len());
 
-    /// A descriptor carrying exactly one segment, so the segment is the only
-    /// thing under test.
-    fn descriptor_carrying(segment: &[u8]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(b"BRD1");
-        bytes.push(RECORD_DESCRIPTOR_VERSION);
-        bytes.extend_from_slice(
-            &u16::try_from(RECORD_DESCRIPTOR_PREFIX_LENGTH + segment.len())
-                .expect("descriptor fits")
-                .to_be_bytes(),
-        );
-        bytes.extend_from_slice(&1u16.to_be_bytes());
-        bytes.extend_from_slice(
-            &u16::try_from(segment.len())
-                .expect("segments fit")
-                .to_be_bytes(),
-        );
-        bytes.extend_from_slice(&1.0f64.to_bits().to_be_bytes());
-        bytes.extend_from_slice(&0u16.to_be_bytes());
-        bytes.extend_from_slice(&0u64.to_be_bytes());
-        bytes.extend_from_slice(segment);
-        bytes
+        let decoded = decode_record_descriptor_bytes(&wire).unwrap();
+        assert_eq!(decoded.title, desc.title);
+        assert_eq!(decoded.spiral_family, desc.spiral_family);
+        assert_eq!(decoded.tone_field, desc.tone_field);
+        assert_eq!(decoded.seek_points, desc.seek_points);
+        assert_eq!(decoded.resolved_centre_hole(), CentreHoleKind::SmallSpindle);
+        assert_eq!(decoded.resolved_playback_speed().unwrap(), PlaybackSpeed::Rpm45);
     }
 
-    fn revision_segment(revision: u8) -> Vec<u8> {
-        let mut segment = vec![SEGMENT_LEAD_OUT_GEOMETRY];
-        segment.extend_from_slice(&1u16.to_be_bytes());
-        segment.push(revision);
-        segment
-    }
-
-    /// A record with no lead-out geometry segment was cut before that segment
-    /// existed, and therefore before revision 1 existed. Its absent segment
-    /// selects the earlier trailer.
     #[test]
-    fn an_absent_revision_is_the_draft04_trailer() {
+    fn post_press_trailer_updates_never_mutate_descriptor_commitment() {
+        let mut desc = sample_descriptor();
+        let initial_press_commitment = descriptor_commitment(&desc).unwrap();
+        desc.signed_release_reference = Some(SignedReleaseReference::ed25519(
+            initial_press_commitment,
+            b"key_press".to_vec(),
+            vec![0x11; 64],
+        ));
+
+        // Attach post-press WVS1 sidecar pointer, ISRC/GTIN deferred registration, and WVC1 cache binding!
+        desc.bsc_pointer = Some(vec![0x57, 0x56, 0x53, 0x31, 1, 2, 3, 4]);
+        desc.isrcs = vec![TrackIsrc {
+            track_index: 0,
+            code: "GBAYE2600001".to_owned(),
+        }];
+        desc.upc = Some("036000291452".to_owned());
+        let def_hash = deferred_commitment(&desc).unwrap();
+        desc.deferred_attestation = Some(SignedReleaseReference::ed25519(
+            def_hash,
+            b"key_registrar".to_vec(),
+            vec![0x22; 64],
+        ));
+        desc.cache_encryption = Some(CacheEncryptionDescriptor {
+            version: 1,
+            algorithm: CacheEncryptionAlgorithm::XChaCha20Poly1305,
+            key_derivation: CacheKeyDerivation::HkdfSha256,
+            secret: vec![0x77; 32],
+        });
+
+        // The immutable press commitment is 100% UNCHANGED!
         assert_eq!(
-            original_lead_out_geometry(),
-            LEAD_OUT_GEOMETRY_REVISION_DRAFT04
+            descriptor_commitment(&desc).unwrap(),
+            initial_press_commitment
         );
-        assert_ne!(
-            original_lead_out_geometry(),
-            LEAD_OUT_GEOMETRY_REVISION_ORIGINAL,
-            "absence must not assert the geometry this build cuts"
+        verify_deferred_attestation_commitment(&desc).unwrap();
+
+        let wire = encode_record_descriptor_bytes(&desc).unwrap();
+        let decoded = decode_record_descriptor_bytes(&wire).unwrap();
+        assert_eq!(
+            descriptor_commitment(&decoded).unwrap(),
+            initial_press_commitment
         );
+        verify_deferred_attestation_commitment(&decoded).unwrap();
+        assert_eq!(decoded.bsc_pointer, desc.bsc_pointer);
+        assert_eq!(decoded.upc.as_deref(), Some("036000291452"));
     }
 
-    /// A decoder must read this segment. An unknown value in any other
-    /// segment costs the decoder one feature. An unknown value here states that
-    /// constants outside this build drew the band under the trailer, and a
-    /// trace under the wrong constants returns plausible bytes.
     #[test]
-    fn a_future_revision_is_refused_rather_than_guessed_at() {
-        let bytes = descriptor_carrying(&revision_segment(LEAD_OUT_GEOMETRY_REVISION + 1));
-        let error = decode_record_descriptor_bytes(&bytes)
-            .expect_err("a revision this build cannot draw is not a record it can read");
+    fn wvr1_reed_solomon_fec_self_heals_scratches_in_prefix_core_and_trailer() {
+        let mut desc = sample_descriptor();
+        desc.bsc_pointer = Some(vec![9, 8, 7, 6, 5, 4]);
+        let mut wire = encode_record_descriptor_with_fec(&desc, 80).unwrap();
 
-        assert!(
-            error.to_string().contains("lead-out geometry revision"),
-            "{error}"
-        );
+        // Corrupt 2 bytes in the 32-byte prefix (breaking prefix_crc32!) and 20 contiguous bytes in the core!
+        wire[14] ^= 0xFF;
+        wire[25] ^= 0x55;
+        for b in &mut wire[60..80] {
+            *b ^= 0xAA;
+        }
+
+        let (healed_desc, fixed) = decode_and_repair_record_descriptor_bytes(&wire).unwrap();
+        assert_eq!(fixed, 22);
+        assert_eq!(healed_desc.title, desc.title);
+        assert_eq!(healed_desc.tone_field, desc.tone_field);
+        assert_eq!(healed_desc.bsc_pointer, desc.bsc_pointer);
+    }
+
+    #[test]
+    fn wvc1_cache_envelope_converges_and_authenticates() {
+        let mut desc = sample_descriptor();
+        desc.cache_encryption = Some(CacheEncryptionDescriptor {
+            version: 1,
+            algorithm: CacheEncryptionAlgorithm::XChaCha20Poly1305,
+            key_derivation: CacheKeyDerivation::HkdfSha256,
+            secret: vec![0x33; 32],
+        });
+        let ctx = CacheEncryptionContext {
+            protocol_version: 1,
+            cache_format_version: 1,
+            cache_store_name: "wavey-pcm-cache".to_owned(),
+            cache_key: "rev-0".to_owned(),
+            chunk_index: 0,
+            packet_offset: 0,
+            plaintext_length: 16,
+            codec_identifier: "ECDC".to_owned(),
+        };
+        let env1 = encrypt_cache_envelope(&desc, &ctx, b"decoded-pcm-0000").unwrap();
+        let env2 = encrypt_cache_envelope(&desc, &ctx, b"decoded-pcm-0000").unwrap();
+        assert_eq!(env1, env2);
+        assert_eq!(&env1[0..4], b"WVC1");
+        let plain = decrypt_cache_envelope(&desc, &ctx, &env1).unwrap();
+        assert_eq!(plain, b"decoded-pcm-0000");
+    }
+
+    #[test]
+    fn press_time_isrc_gtin_iswc_and_editorial_round_trip_without_deferred_attestation() {
+        assert_eq!(normalize_isrc("ISRC: gb-aye-26-00001").unwrap(), "GBAYE2600001");
+        assert_eq!(format_isrc("GBAYE2600001").unwrap(), "GB-AYE-26-00001");
+        assert_eq!(normalize_iswc("ISWC T-034.524.680-1").unwrap(), "T0345246801");
+        assert_eq!(format_iswc("T0345246801").unwrap(), "T-034.524.680-1");
+        assert!(normalize_iswc("T-034.524.680-2").is_err());
+        assert_eq!(normalize_upc("5061137990003").unwrap(), "5061137990003");
+        assert_eq!(normalize_release_date("2024-07-22").unwrap(), "2024-07-22");
+        assert!(normalize_release_date("2025-02-29").is_err());
+
+        let mut desc = sample_descriptor();
+        desc.press_isrcs = vec![TrackIsrc {
+            track_index: 0,
+            code: "GB-AYE-26-00001".to_owned(),
+        }];
+        desc.press_upc = Some("5061137990003".to_owned());
+        desc.content_advisory = Some(ContentAdvisory::Explicit);
+
+        let wire = encode_record_descriptor_bytes(&desc).unwrap();
+        let decoded = decode_record_descriptor_bytes(&wire).unwrap();
+        assert_eq!(decoded.effective_isrcs()[0].code, "GBAYE2600001");
+        assert_eq!(decoded.effective_upc(), Some("5061137990003"));
+        assert_eq!(decoded.release_date.as_deref(), Some("2026-12-13"));
+        assert_eq!(decoded.iswcs[0].code, "T0345246801");
+        assert_eq!(decoded.content_advisory, Some(ContentAdvisory::Explicit));
+        assert_eq!(decoded.genre.as_deref(), Some("UK Garage"));
+        assert_eq!(decoded.language.as_deref(), Some("en-GB"));
     }
 }

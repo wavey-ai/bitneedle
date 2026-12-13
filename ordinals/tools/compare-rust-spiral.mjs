@@ -12,8 +12,10 @@ const runtimePath = path.resolve(here, "../src/bitneedle-ordinal-runtime.js");
 
 const cases = [
   { width: 576, height: 576, bValue: 0.25, profile: "single45" },
+  { width: 576, height: 576, bValue: 0.25, profile: "ten" },
   { width: 576, height: 576, bValue: 0.25, profile: "lp" },
   { width: 576, height: 576, bValue: 0.5, profile: "single45" },
+  { width: 576, height: 576, bValue: 0.18, profile: "lp" },
 ];
 
 vm.runInThisContext(readFileSync(runtimePath, "utf8"), { filename: runtimePath });
@@ -33,6 +35,7 @@ function rustSummary(testCase) {
     "cargo",
     [
       "run",
+      "--offline",
       "-q",
       "-p",
       "record-core",

@@ -41,12 +41,24 @@ fn to_js_error(error: impl std::fmt::Display + std::fmt::Debug) -> JsValue {
 
 #[wasm_bindgen(js_name = buildBitneedlePackage)]
 pub fn wasm_build_bitneedle_package(
-    brd1_bytes: &[u8],
-    brs1_bytes: &[u8],
-    bsc1_bytes: &[u8],
+    wvr1_bytes: &[u8],
+    wva1_bytes: &[u8],
+    wvs1_bytes: &[u8],
 ) -> Result<Vec<u8>, JsValue> {
-    let bsc1 = (!bsc1_bytes.is_empty()).then_some(bsc1_bytes);
-    record_package::encode_package(brd1_bytes, brs1_bytes, bsc1).map_err(to_js_error)
+    let wvs1 = (!wvs1_bytes.is_empty()).then_some(wvs1_bytes);
+    record_package::encode_package(wvr1_bytes, wva1_bytes, wvs1).map_err(to_js_error)
+}
+
+#[wasm_bindgen(js_name = buildWaveyPackageFromPng)]
+pub fn wasm_build_wavey_package_from_png(
+    png_bytes: &[u8],
+    include_artwork_base: bool,
+) -> Result<Vec<u8>, JsValue> {
+    if include_artwork_base {
+        record_package::encode_package_from_png_with_artwork(png_bytes).map_err(to_js_error)
+    } else {
+        record_package::encode_package_from_png(png_bytes).map_err(to_js_error)
+    }
 }
 
 #[wasm_bindgen(js_name = inspectBitneedlePackageJson)]
@@ -65,7 +77,7 @@ pub fn wasm_extract_bitneedle_package_section(
     package
         .section(kind)
         .map(ToOwned::to_owned)
-        .ok_or_else(|| JsValue::from_str(&format!("BPK1 has no {} section", kind.name())))
+        .ok_or_else(|| JsValue::from_str(&format!("WVP1 has no {} section", kind.name())))
 }
 
 #[wasm_bindgen(js_name = buildSidecarContainer)]
@@ -314,6 +326,7 @@ struct RenderOptions {
     /// every move of the hand — passes `false` and skips the second half of
     /// the work; the pixels are the same either way, only the proof is
     /// skipped.
+    #[allow(dead_code)]
     verify: Option<bool>,
 }
 
@@ -1182,6 +1195,7 @@ fn chunk_stream_from_multi_descriptor_entries(
                 after_track_index: gap.after_track_index,
             })
             .collect(),
+        nte1: None,
     };
     let entries = entry_bytes
         .into_iter()
@@ -1376,6 +1390,7 @@ fn chunk_stream_from_payload_or_stream_with_container(
             revolution_count: None,
         }],
         track_gaps: Vec::new(),
+        nte1: None,
     };
     let entries = vec![PayloadEntryInput::already_chunked(0, codes.to_vec())];
 
@@ -1443,6 +1458,7 @@ fn chunk_stream_from_entries_with_descriptor(
             revolution_count: Some(entry_count),
         }],
         track_gaps: Vec::new(),
+        nte1: None,
     };
     let entries = entry_bytes
         .into_iter()
@@ -1959,7 +1975,7 @@ fn press_record_capacity_bytes(record_profile: &str) -> f64 {
 
 fn press_byte_rate_range(record_profile: &str, quality: &str) -> Option<PressByteRateRange> {
     let range = match (record_profile, quality) {
-        ("single45" | "single45vintage" | "ten", "uq") => PressByteRateRange {
+        ("single45" | "ten", "uq") => PressByteRateRange {
             min_bytes_per_second: 1159.97333,
             max_bytes_per_second: 1264.06513,
         },
@@ -1967,7 +1983,7 @@ fn press_byte_rate_range(record_profile: &str, quality: &str) -> Option<PressByt
             min_bytes_per_second: 1119.551319,
             max_bytes_per_second: 1232.685501,
         },
-        ("single45" | "single45vintage" | "ten", "hq") => PressByteRateRange {
+        ("single45" | "ten", "hq") => PressByteRateRange {
             min_bytes_per_second: 559.381276,
             max_bytes_per_second: 622.372297,
         },
@@ -1975,7 +1991,7 @@ fn press_byte_rate_range(record_profile: &str, quality: &str) -> Option<PressByt
             min_bytes_per_second: 535.352909,
             max_bytes_per_second: 569.00128,
         },
-        ("single45" | "single45vintage" | "ten", "lq") => PressByteRateRange {
+        ("single45" | "ten", "lq") => PressByteRateRange {
             min_bytes_per_second: 250.087318,
             max_bytes_per_second: 250.341827,
         },
@@ -2082,7 +2098,6 @@ fn record_profile_label(record_profile: &str) -> &'static str {
     match record_profile {
         "lp" => "LP",
         "ten" => "10\"",
-        "single45vintage" => "45 Vintage",
         _ => "45",
     }
 }
@@ -2717,6 +2732,7 @@ mod lab_check {
     /// `count` distinct hues, offset by `seed` so no two runs share a
     /// palette — the cache would otherwise answer the second question with
     /// the first one's work.
+    #[allow(dead_code)]
     fn hues(count: usize, seed: f64) -> Vec<String> {
         (0..count)
             .map(|k| {

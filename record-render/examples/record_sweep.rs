@@ -51,7 +51,7 @@ fn main() -> Result<()> {
         .map(|value| value.split(',').map(str::to_string).collect())
         .filter(|list: &Vec<String>| !list.is_empty())
         .unwrap_or_else(|| {
-            ["single45", "single45vintage", "ten", "lp"]
+            ["single45", "ten", "lp"]
                 .iter()
                 .map(|p| p.to_string())
                 .collect()

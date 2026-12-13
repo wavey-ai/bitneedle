@@ -59,13 +59,17 @@ fn main() -> Result<()> {
         );
     } else {
         println!(
-            "{} -> {} ({} px painted, {} swatch cells/corner, {}px ring width, {} tone span palette(s), {}-byte QR config)",
+            "{} -> {} ({} px painted, {} swatch cells/corner, {}px ring width, {} tone swatch(es), {}-byte QR config)",
             input.display(),
             output.display(),
             proof.stats.painted_pixels,
             proof.stats.swatch_cells,
             proof.config.ring_width,
-            proof.config.tone_spans.len(),
+            proof
+                .config
+                .tone_field
+                .as_ref()
+                .map_or(0, |tf| tf.swatches.len()),
             proof.stats.qr_bytes,
         );
     }

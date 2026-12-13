@@ -6,7 +6,7 @@
 //! Capacity and utilization of the writable regions, in fill order.
 use super::*;
 
-fn live_groove_pixels(
+pub fn live_groove_pixels(
     width: usize,
     height: usize,
     descriptor: &record_descriptor::RecordDescriptor,
@@ -15,12 +15,6 @@ fn live_groove_pixels(
         record_core::PAYLOAD_ENCODING_RGB => {
             bytes2rgb::pixel_count_for_byte_length(descriptor.stream_byte_length)
         }
-        record_descriptor::PAYLOAD_ENCODING_TONED_V1 => record_descriptor::resolve_tone_spans(
-            &descriptor.tone_spans,
-            Some(descriptor.stream_byte_length),
-        )?
-        .last()
-        .map_or(0, |span| span.pixel_offset + span.pixel_count),
         record_descriptor::PAYLOAD_ENCODING_TONED_V3 => record_descriptor::tone_field_pixel_count(
             descriptor
                 .tone_field
@@ -146,7 +140,9 @@ fn carrier_regions(context: &RecordPngContext) -> Result<serde_json::Value> {
         .unwrap_or(&[]);
     let capacities =
         sidecar_plan_capacities(&plan, SIDECAR_SCHEME_PAIRSIGN_SAFE_LUMA_V2, &context.rgba)?;
-    let mut remaining = pointer.as_ref().map_or(0, |p| p.length);
+    let mut remaining = pointer
+        .as_ref()
+        .map_or(0, |p| p.carrier_byte_length());
     let trace = record_core::build_lead_out_trace_at(
         context.width,
         context.height,
@@ -377,6 +373,7 @@ mod tests {
                 carriers: SIDECAR_FILL_ORDER.to_vec(),
                 seed: SIDECAR_DEFAULT_SEED,
                 length,
+                fec_parity_len: 0,
                 sha256: sha256_base64url(&[]),
                 sha256_bytes: sha256_digest_bytes(&[]),
             })

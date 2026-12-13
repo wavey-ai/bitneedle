@@ -308,7 +308,7 @@ fn full_capacity_sidecar_survives_every_carrier() {
             summary.carriers
         );
     }
-    assert!(summary.bsc1_bytes <= summary.capacity_bytes);
+    assert!(summary.wvs1_bytes <= summary.capacity_bytes);
 
     // Every byte back, in order.
     let items_json = record_sidecar::decode_record_png_sidecar_items_json(&record, Some(&profile))

@@ -1,56 +1,32 @@
 # record-render
 
-This crate holds the reference Bitneedle rendering helpers. Compatible
-authoring tools and preview tools use them. The BRD1 wire format is defined in
-`record-descriptor`.
+Reference `576 x 576` RGBA picture-record press and lossless multi-format exporter for Wavey 1.0 (`WVR1` + `WVA1`).
 
-## Export formats
+`record-render` fits `WVA1` audio streams onto the three physical vinyl profiles (`single45`, `ten`, and `lp`), traces integer `Q16.16` spirals (`Archimedean`, `VariPitch`, and `LoudnessVariPitch`), modulates `rgb` or `toned-v3` program grooves, and paints self-healing `2-2-2` RGB-LSB `WVR1` rim descriptors across the lead-in and IEC 60098 run-out bands.
 
-A record is data. Each groove pixel holds part of the payload. An RGB cut
-holds three bytes in each pixel. A toned cut holds one of 1,048,576 colours
-in each pixel, at 20 bits per pixel.
+## Lossless export formats
 
-A format must return each channel of each pixel exactly. A lossy format
-changes pixels. A palette format holds a maximum of 256 colours. Both
-formats prevent the decode.
+Every groove and carrier pixel stores exact bit patterns, and transparent alpha (`0`) marks the outer disc boundary and center spindle or dink cutout. Only lossless 8-bit RGBA formats preserve decodability.
 
-The decoder finds the end of the groove at the first pixel with an alpha
-value of 0. Thus a format must also keep the alpha channel.
-
-`export::write_rgba` writes a record in these formats:
+`export::write_rgba` and `export::read_rgba` support:
 
 | Format | Feature | Notes |
-| ------ | ------- | ----- |
-| PNG    | always  | What the press writes. |
-| TIFF   | `tiff`  | Uncompressed. |
-| BMP    | `bmp`   | Uncompressed. `BITMAPV4HEADER`, which keeps the alpha channel. |
-| QOI    | `qoi`   | The fastest encode. |
-| WebP   | `webp`  | VP8L. This encoder writes lossless WebP only. |
-| TGA    | `tga`   | Run-length encoded. |
-| PAM    | `pnm`   | The netpbm arbitrary map, `P7`. PPM has no alpha channel. |
-| Raw    | `rgba`  | A magic value, the width, the height, then the pixels. |
+| --- | --- | --- |
+| PNG | always enabled | Primary `576 x 576` RGBA record file format. |
+| TIFF | `tiff` | Uncompressed RGBA. |
+| BMP | `bmp` | Uncompressed `BITMAPV4HEADER` with alpha channel. |
+| QOI | `qoi` | Fast lossless RGBA encode and decode. |
+| WebP | `webp` | Lossless VP8L only. |
+| TGA | `tga` | Run-length encoded RGBA. |
+| PAM | `pnm` | Netpbm `P7` RGBA map. |
+| Raw | `rgba` | `WVRGBA` header with width, height, and raw RGBA8 bytes. |
 
-Each feature also turns on the format in `record-decode`. Thus a build can
-read each format that it can write.
-
-`export::read_rgba` reads a record back. It identifies the format from the
-bytes. TGA has no magic value, thus the reader tries TGA last.
-
-`all-formats` turns on all of the formats.
-
-To measure the formats, run this command:
+Run the format benchmark example with:
 
 ```sh
-cargo run --release -p record-render --features all-formats \
-  --example export_formats
+cargo run --release -p record-render --features all-formats --example export_formats
 ```
 
 ## License
 
-This crate is source-available under the Wavey Artist Source Licence.
-Individual artists and artist-controlled entities may use it free of charge to
-create and sell records containing their own work.
-Record labels, platforms, hosted services, technology providers, and other
-commercial users require a separate license from Wavey Inc.
-Commercial licensing: label@yl.vin
-This crate is not open-source software.
+This crate is source-available under the Wavey Artist Source Licence. Individual artists and artist-controlled entities may use it free of charge to create and sell records containing their own work. Record labels, platforms, hosted services, technology providers, and other commercial users require a separate license from Wavey Inc. Commercial licensing: `label@yl.vin`. This crate is not open-source software.

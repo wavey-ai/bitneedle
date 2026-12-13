@@ -1,11 +1,14 @@
 [package]
 name = "record-verify"
-version = "0.1.9"
+version = "1.0.0"
 edition = "2021"
-description = "bitneedle public verification: canonical hashing, registration receipt chains, and signature verification"
+description = "bitneedle public verification: SignedReleaseReference trust verification"
 repository = "https://github.com/wavey-ai/bitneedle"
 license-file = "LICENSE"
 
 [dependencies]
 anyhow = "1"
-record-descriptor = { path = "../record-descriptor", version = "0.1.9" }
+ed25519-dalek = { version = "2.2", default-features = false, features = ["alloc", "fast"] }
+record-core = { path = "../record-core", version = "1.0.0" }
+record-descriptor = { path = "../record-descriptor", version = "1.0.0" }
+sha2 = "0.10"

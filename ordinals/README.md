@@ -42,13 +42,13 @@ and renders into:
 ```
 
 Compact manifests use the `record-core` spiral by default. The JavaScript
-runtime uses the same traversal as the Rust implementation:
+runtime uses the exact 64-bit integer `Q16.16` traversal of the Rust implementation:
 
-1. Start at the 12 o'clock position.
-2. Trace clockwise from the outer payload radius.
-3. Decrease the radius linearly by the pitch.
-4. Use rounding that gives the same result in JavaScript and Rust.
-5. Read pixels in the traced spiral order.
+1. Start at the 12 o'clock position (`DEFAULT_START_TURN_Q24 = 4194304`).
+2. Sweep counterclockwise by default (`clockwise = false`, optional `clockwise = true`) from `payload_outer_radius`.
+3. Evaluate `COS_Q24` quarter-wave cosine lookup, `isqrtU64`, and `VariPitch` or `LoudnessVariPitch` pitch factors in integer `Q16.16`.
+4. Thin diagonal pixel staircases with `joinGrooveChain` to match `record-core` bit-for-bit.
+5. Read or paint pixels in the traced spiral order.
 
 The old recursive logarithmic mask is not a valid Bitneedle payload geometry.
 The Ordinals renderer does not use this mask.
@@ -208,7 +208,7 @@ This is the first JS-only renderer pass:
 - no HEIC/AVIF decoders beyond browser-native image support
 - no neural audio codec
 - no Rust/WASM
-- no BRD1/BRS1 descriptor spiral or sidecar verification yet.
+- no `WVR1` or `WVA1` descriptor spiral or `WVS1` sidecar verification yet.
 
 The next step is to identify the Press render fields that Ordinals requires.
 Then, map these fields to the compact manifest. Do not add the complete Rust

@@ -1,12 +1,11 @@
 [package]
 name = "bytes2rgb"
-version = "0.1.9"
+version = "1.0.0"
 edition = "2021"
-description = "colour utilities: byte/RGB conversion, luma, hex colours"
+description = "Deterministic byte/RGB pixel coding and toned-v3 field primitives for Wavey 1.0 picture records"
 repository = "https://github.com/wavey-ai/bitneedle"
 readme = "README.md"
 license-file = "LICENSE"
 
 [dependencies]
 anyhow = "1"
-png = "0.17"

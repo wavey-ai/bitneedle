@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Print-proof post-processing for bitneedle picture records.
+//! Print-proof post-processing for Wavey picture records.
 //!
 //! A record PNG is a 576×576 RGBA image whose disc is opaque and whose four
 //! corners are fully transparent. [`add_print_calibration`] leaves every disc
@@ -11,46 +11,42 @@
 //! corners so that a high-quality print of the record can later be scanned
 //! and decoded despite the printer's colour rendition.
 //!
-//! Layout (`proof-v1`): each corner holds a **mini record** — a disc of
-//! radius [`MINI_OUTER_RADIUS`] centred [`MINI_CENTER`] px in from the image
-//! corner, mirrored so every corner reads the same from its own corner:
+//! Layout (`WVPF` v1): each corner holds a **mini record** of radius
+//! [`MINI_OUTER_RADIUS`] centred [`MINI_CENTER`] px in from the image corner,
+//! mirrored so every corner reads the same from its own corner:
 //!
 //! * a transparent **spindle hole** in the middle;
-//! * a white **label** ring carrying a 1 px black **crosshair** — the
+//! * a white **label** ring carrying a 1 px black **crosshair** for
 //!   registration centre and axes;
 //! * six concentric **groove rings**, each [`RING_WIDTH`] px wide and split
 //!   into ~[`RING_WIDTH`]-px sectors: the swatch cells. Cell order runs from
 //!   the innermost ring outward, sectors clockwise from the +x axis: first
-//!   the structural set (black, white, greys, RGBCMY), then a deterministic
-//!   sample of each distinct tone span's palette in palette-index order
-//!   (production palettes hold ~2^20 colours, so `samples_per_span` indices
-//!   are taken at an even stride from nearest-to-base to farthest; small
-//!   palettes are enumerated in full);
-//! * a black **rim** with four white notches on the axes — scale and
-//!   orientation for a scanner.
+//!   the structural set (black, white, greys, RGBCMY), then deterministic
+//!   calibration swatches spanning the record's `toned-v3` [`ProofToneField`]
+//!   gamut (or a 4-level RGB cube for untoned `rgb` records);
+//! * a black **rim** with four white notches on the axes for scale and
+//!   orientation.
 //!
-//! The top-left mini record carries, instead of grooves, a QR code on its
-//! label with [`ProofConfig`]: the layout parameters and every tone span's
-//! palette config. A scanner can rebuild the exact expected colour of every
-//! cell from this alone, without first decoding the descriptor spiral. The
-//! other three corners are identical swatch replicas, letting a scanner fit
-//! a spatial colour-drift model across the plate.
-//!
-//! Everything painted is deterministic in the record descriptor, so
-//! [`ProofLayout`] can be regenerated on the decode side.
+//! The top-left mini record carries a QR code on its label with
+//! [`ProofConfig`]. A scanner can rebuild the exact expected colour of every
+//! cell from this QR payload alone without first decoding the rim descriptor.
+//! The other three corners are identical swatch replicas, letting a scanner
+//! fit a spatial colour-drift model across the plate.
 
 use anyhow::{bail, Context, Result};
 use qrcode::{EcLevel, QrCode};
 use record_core::describe_record_profile;
 use record_decode::decode_record_descriptor_from_png;
-use record_descriptor::{RecordDescriptor, ToneOrdering, ToneSpanDescriptor};
-use record_groove::{ToneOrdering as GrooveToneOrdering, TonedConfig, TonedPalette};
+use record_descriptor::{RecordDescriptor, ToneFieldDescriptor};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
 pub const PROOF_LAYOUT_VERSION: u8 = 1;
-pub const PROOF_MAGIC: &[u8; 4] = b"BNPF";
+pub const PROOF_MAGIC: &[u8; 4] = b"WVPF";
 pub const RECORD_SIZE: usize = 576;
+/// Maximum `toned-v3` swatches embedded in the QR payload so the QR code
+/// always fits within the mini-record label at ≥1 px per module.
+pub const MAX_TONE_FIELD_SWATCHES: usize = 48;
 /// Mini-record centre, in px from the image corner along both axes (a
 /// continuous coordinate; pixel `x` is sampled at `x + 0.5`).
 pub const MINI_CENTER: f64 = 49.5;
@@ -126,51 +122,77 @@ impl Corner {
     }
 }
 
-/// Palette config for one distinct tone span, as carried in the QR code.
+/// Summary and deterministic gamut swatches for a `toned-v3` [`ToneFieldDescriptor`],
+/// carried directly inside [`ProofConfig`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ProofToneSpan {
-    pub base: [u8; 3],
-    pub luma_tolerance: u8,
+pub struct ProofToneField {
+    pub grid_size: u8,
     pub bits_per_pixel: u8,
-    pub ordering: ToneOrdering,
-    pub byte_length: usize,
+    pub swatches: Vec<[u8; 3]>,
 }
 
-impl From<&ToneSpanDescriptor> for ProofToneSpan {
-    fn from(span: &ToneSpanDescriptor) -> Self {
+impl ProofToneField {
+    pub fn from_tone_field_descriptor(tf: &ToneFieldDescriptor, max_swatches: usize) -> Self {
+        let cap = max_swatches.clamp(1, MAX_TONE_FIELD_SWATCHES);
+        let rb = tf.bits_per_pixel.div_ceil(3);
+        let gb = (tf.bits_per_pixel + 1) / 3;
+        let bb = tf.bits_per_pixel / 3;
+        let half_r = (1u16 << rb.min(7)) / 2;
+        let half_g = (1u16 << gb.min(7)) / 2;
+        let half_b = (1u16 << bb.min(7)) / 2;
+
+        let mut unique_cells: Vec<[u8; 3]> = Vec::new();
+        for &color in &tf.cells {
+            if !unique_cells.contains(&color) {
+                unique_cells.push(color);
+            }
+        }
+        if unique_cells.is_empty() {
+            unique_cells.push([128, 128, 128]);
+        }
+
+        // Expand cell centres with modulation-window corners so single-colour
+        // `1x1` solid vinyl cuts still paint a rich local 3D gamut target.
+        let mut candidates: Vec<[u8; 3]> = Vec::new();
+        for &cell in &unique_cells {
+            if !candidates.contains(&cell) {
+                candidates.push(cell);
+            }
+        }
+        let clamp_offset = |c: u8, delta: i32| -> u8 {
+            (i32::from(c) + delta).clamp(0, 255) as u8
+        };
+        for &cell in &unique_cells {
+            if candidates.len() >= cap * 2 {
+                break;
+            }
+            for &dr in &[-(half_r as i32), 0, half_r as i32] {
+                for &dg in &[-(half_g as i32), 0, half_g as i32] {
+                    for &db in &[-(half_b as i32), 0, half_b as i32] {
+                        let c = [
+                            clamp_offset(cell[0], dr),
+                            clamp_offset(cell[1], dg),
+                            clamp_offset(cell[2], db),
+                        ];
+                        if !candidates.contains(&c) {
+                            candidates.push(c);
+                        }
+                    }
+                }
+            }
+        }
+
+        let swatches = sampled_palette_indices(candidates.len(), cap)
+            .into_iter()
+            .map(|idx| candidates[idx])
+            .collect();
+
         Self {
-            base: span.base,
-            luma_tolerance: span.luma_tolerance,
-            bits_per_pixel: span.bits_per_pixel,
-            ordering: span.ordering,
-            byte_length: span.byte_length,
+            grid_size: tf.grid_size,
+            bits_per_pixel: tf.bits_per_pixel,
+            swatches,
         }
-    }
-}
-
-impl ProofToneSpan {
-    fn groove_config(&self) -> TonedConfig {
-        TonedConfig {
-            base: self.base,
-            luma_tolerance: self.luma_tolerance,
-            bits_per_pixel: u32::from(self.bits_per_pixel),
-            ordering: match self.ordering {
-                ToneOrdering::BaseProximity => GrooveToneOrdering::BaseProximity,
-                ToneOrdering::ChromaProximity => GrooveToneOrdering::ChromaProximity,
-            },
-        }
-    }
-
-    /// Same palette, regardless of byte length — swatches are deduplicated
-    /// on this.
-    fn palette_key(&self) -> ([u8; 3], u8, u8, ToneOrdering) {
-        (
-            self.base,
-            self.luma_tolerance,
-            self.bits_per_pixel,
-            self.ordering,
-        )
     }
 }
 
@@ -185,17 +207,12 @@ pub struct ProofConfig {
     pub ring_width: u8,
     pub structural_count: u8,
     pub payload_encoding: String,
-    /// Palette swatches painted per tone span. When a palette has more
-    /// colours than this, indices are sampled by [`sampled_palette_indices`].
-    pub samples_per_span: u16,
-    /// Distinct tone span palettes in the order their swatches are painted.
-    pub tone_spans: Vec<ProofToneSpan>,
+    pub tone_field: Option<ProofToneField>,
 }
 
-/// The palette indices painted for a palette of `palette_len` colours when
-/// `samples` swatches are available: the whole palette if it fits, otherwise
-/// `samples` indices at an even stride from index 0 (closest to the base
-/// tone) to the last (farthest).
+/// The palette indices painted for a list of `palette_len` colours when
+/// `samples` swatches are available: the whole list if it fits, otherwise
+/// `samples` indices at an even stride from index 0 to the last.
 pub fn sampled_palette_indices(palette_len: usize, samples: usize) -> Vec<usize> {
     if palette_len <= samples {
         return (0..palette_len).collect();
@@ -212,18 +229,12 @@ impl ProofConfig {
     fn from_descriptor(
         descriptor: &RecordDescriptor,
         ring_width: usize,
-        samples_per_span: usize,
+        max_tone_swatches: usize,
     ) -> Self {
-        let mut tone_spans: Vec<ProofToneSpan> = Vec::new();
-        for span in &descriptor.tone_spans {
-            let candidate = ProofToneSpan::from(span);
-            if !tone_spans
-                .iter()
-                .any(|s| s.palette_key() == candidate.palette_key())
-            {
-                tone_spans.push(candidate);
-            }
-        }
+        let tone_field = descriptor
+            .tone_field
+            .as_ref()
+            .map(|tf| ProofToneField::from_tone_field_descriptor(tf, max_tone_swatches));
         Self {
             layout_version: PROOF_LAYOUT_VERSION,
             record_profile: descriptor.record_profile.clone(),
@@ -231,20 +242,17 @@ impl ProofConfig {
             ring_width: ring_width as u8,
             structural_count: STRUCTURAL_SWATCHES.len() as u8,
             payload_encoding: descriptor.payload_encoding.clone(),
-            samples_per_span: samples_per_span as u16,
-            tone_spans,
+            tone_field,
         }
     }
 
     /// Compact binary form for the QR code:
     ///
-    /// `BNPF | version | profile | corner_side | ring_width | structural_count
-    /// | encoding_len | encoding | samples_per_span (u16 BE) | span_count | span*`
-    ///
-    /// where each span is `base[3] | luma_tolerance | bits_per_pixel |
-    /// ordering | byte_length (LEB128)`.
+    /// `WVPF | version | profile | corner_side | ring_width | structural_count
+    /// | encoding_len | encoding | has_tone_field (0/1)
+    /// | [grid_size | bits_per_pixel | swatch_count | rgb*3]`
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(32);
+        let mut out = Vec::with_capacity(64);
         out.extend_from_slice(PROOF_MAGIC);
         out.push(self.layout_version);
         out.push(profile_code(&self.record_profile)?);
@@ -257,20 +265,20 @@ impl ProofConfig {
         }
         out.push(encoding.len() as u8);
         out.extend_from_slice(encoding);
-        out.extend_from_slice(&self.samples_per_span.to_be_bytes());
-        if self.tone_spans.len() > 255 {
-            bail!("too many distinct tone spans for proof config");
-        }
-        out.push(self.tone_spans.len() as u8);
-        for span in &self.tone_spans {
-            out.extend_from_slice(&span.base);
-            out.push(span.luma_tolerance);
-            out.push(span.bits_per_pixel);
-            out.push(match span.ordering {
-                ToneOrdering::BaseProximity => 0,
-                ToneOrdering::ChromaProximity => 1,
-            });
-            write_leb128(&mut out, span.byte_length as u64);
+        match &self.tone_field {
+            None => out.push(0),
+            Some(tf) => {
+                if tf.swatches.len() > 255 {
+                    bail!("too many tone field swatches for proof config");
+                }
+                out.push(1);
+                out.push(tf.grid_size);
+                out.push(tf.bits_per_pixel);
+                out.push(tf.swatches.len() as u8);
+                for rgb in &tf.swatches {
+                    out.extend_from_slice(rgb);
+                }
+            }
         }
         Ok(out)
     }
@@ -302,41 +310,27 @@ impl ProofConfig {
         let encoding_len = take(1)?[0] as usize;
         let payload_encoding = String::from_utf8(take(encoding_len)?.to_vec())
             .context("proof config payload encoding is not UTF-8")?;
-        let samples = take(2)?;
-        let samples_per_span = u16::from_be_bytes([samples[0], samples[1]]);
-        let span_count = take(1)?[0] as usize;
-        let mut tone_spans = Vec::with_capacity(span_count);
-        for _ in 0..span_count {
-            let head = take(6)?;
-            let base = [head[0], head[1], head[2]];
-            let luma_tolerance = head[3];
-            let bits_per_pixel = head[4];
-            let ordering = match head[5] {
-                0 => ToneOrdering::BaseProximity,
-                1 => ToneOrdering::ChromaProximity,
-                other => bail!("unknown tone ordering code {other}"),
-            };
-            let mut byte_length = 0u64;
-            let mut shift = 0u32;
-            loop {
-                let b = take(1)?[0];
-                byte_length |= u64::from(b & 0x7f) << shift;
-                if b & 0x80 == 0 {
-                    break;
-                }
-                shift += 7;
-                if shift > 63 {
-                    bail!("proof config byte length varint too long");
-                }
+        let has_tf = take(1)?[0];
+        let tone_field = match has_tf {
+            0 => None,
+            1 => {
+                let head = take(3)?;
+                let grid_size = head[0];
+                let bits_per_pixel = head[1];
+                let swatch_count = head[2] as usize;
+                let raw = take(swatch_count * 3)?;
+                let swatches = raw
+                    .chunks_exact(3)
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect();
+                Some(ProofToneField {
+                    grid_size,
+                    bits_per_pixel,
+                    swatches,
+                })
             }
-            tone_spans.push(ProofToneSpan {
-                base,
-                luma_tolerance,
-                bits_per_pixel,
-                ordering,
-                byte_length: byte_length as usize,
-            });
-        }
+            other => bail!("unknown proof tone_field flag {other}"),
+        };
         Ok(Self {
             layout_version,
             record_profile,
@@ -344,8 +338,7 @@ impl ProofConfig {
             ring_width,
             structural_count,
             payload_encoding,
-            samples_per_span,
-            tone_spans,
+            tone_field,
         })
     }
 }
@@ -355,7 +348,6 @@ fn profile_code(profile: &str) -> Result<u8> {
         "single45" => 0,
         "lp" => 1,
         "ten" => 2,
-        "single45vintage" => 3,
         other => bail!("unknown record profile {other} for proof config"),
     })
 }
@@ -365,30 +357,16 @@ fn profile_name(code: u8) -> Result<&'static str> {
         0 => "single45",
         1 => "lp",
         2 => "ten",
-        3 => "single45vintage",
         other => bail!("unknown record profile code {other}"),
     })
-}
-
-fn write_leb128(out: &mut Vec<u8>, mut value: u64) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        if value == 0 {
-            out.push(byte);
-            return;
-        }
-        out.push(byte | 0x80);
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CellRole {
     Structural,
-    /// Index into `ProofConfig::tone_spans`, and the palette index.
-    Palette {
-        span: usize,
+    /// Index into `ProofToneField::swatches`.
+    ToneField {
         index: usize,
     },
     /// RGB-cube fallback for non-toned records.
@@ -478,38 +456,14 @@ impl ProofLayout {
     }
 
     pub fn for_descriptor(descriptor: &RecordDescriptor) -> Result<Self> {
-        let spans = ProofConfig::from_descriptor(descriptor, RING_WIDTH, 0).tone_spans;
-        let palettes = spans
-            .iter()
-            .enumerate()
-            .map(|(i, span)| {
-                TonedPalette::shared(span.groove_config())
-                    .with_context(|| format!("failed to rebuild palette for tone span {i}"))
-            })
-            .collect::<Result<Vec<_>>>()?;
         let capacity = Self::cell_capacity() - STRUCTURAL_SWATCHES.len();
+        let max_swatches = capacity.min(MAX_TONE_FIELD_SWATCHES);
+        let config = ProofConfig::from_descriptor(descriptor, RING_WIDTH, max_swatches);
+        Self::from_config(config)
+    }
 
-        // Enumerate every palette colour if they all fit; otherwise sample
-        // each palette evenly.
-        let full_swatches: usize = if palettes.is_empty() {
-            rgb_cube_swatches().len()
-        } else {
-            palettes.iter().map(|p| p.len()).sum()
-        };
-        let samples_per_span = if full_swatches <= capacity {
-            palettes.iter().map(|p| p.len()).max().unwrap_or(0)
-        } else {
-            let per_span = capacity / palettes.len().max(1);
-            if per_span < 2 {
-                bail!(
-                    "{} distinct tone spans do not fit a mini record's {capacity} swatch cells",
-                    palettes.len()
-                );
-            }
-            per_span
-        };
-        let config = ProofConfig::from_descriptor(descriptor, RING_WIDTH, samples_per_span);
-        let swatches = swatch_colors(&palettes, samples_per_span);
+    pub fn from_config(config: ProofConfig) -> Result<Self> {
+        let swatches = swatch_colors(config.tone_field.as_ref());
 
         let mut slots =
             (0..ring_count()).flat_map(|ring| (0..sector_count(ring)).map(move |s| (ring, s)));
@@ -616,7 +570,12 @@ impl ProofLayout {
         let qr_side = self.qr_modules * self.qr_module_px;
         let qr_origin = MINI_CENTER - qr_side as f64 / 2.0;
 
-        for corner in [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight] {
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
             for ly in 0..MINI_SIDE {
                 for lx in 0..MINI_SIDE {
                     let element = element_at(lx, ly);
@@ -676,26 +635,24 @@ pub struct PaintStats {
     pub qr_bytes: usize,
 }
 
-fn swatch_colors(
-    palettes: &[std::sync::Arc<TonedPalette>],
-    samples_per_span: usize,
-) -> Vec<(CellRole, [u8; 3])> {
+fn swatch_colors(tone_field: Option<&ProofToneField>) -> Vec<(CellRole, [u8; 3])> {
     let mut out: Vec<(CellRole, [u8; 3])> = STRUCTURAL_SWATCHES
         .iter()
         .map(|&c| (CellRole::Structural, c))
         .collect();
-    if palettes.is_empty() {
-        out.extend(
-            rgb_cube_swatches()
-                .into_iter()
-                .enumerate()
-                .map(|(index, c)| (CellRole::RgbCube { index }, c)),
-        );
-        return out;
-    }
-    for (span, palette) in palettes.iter().enumerate() {
-        for index in sampled_palette_indices(palette.len(), samples_per_span) {
-            out.push((CellRole::Palette { span, index }, palette.color(index)));
+    match tone_field {
+        None => {
+            out.extend(
+                rgb_cube_swatches()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, c)| (CellRole::RgbCube { index }, c)),
+            );
+        }
+        Some(tf) => {
+            for (index, &c) in tf.swatches.iter().enumerate() {
+                out.push((CellRole::ToneField { index }, c));
+            }
         }
     }
     out
@@ -784,6 +741,7 @@ mod tests {
                 revolution_count: None,
             }],
             track_gaps: vec![],
+            nte1: None,
         };
         let entries = vec![PayloadEntryInput {
             payload_descriptor_index: 0,
@@ -824,26 +782,15 @@ mod tests {
             corner_side: MINI_SIDE as u8,
             ring_width: 6,
             structural_count: 11,
-            payload_encoding: "toned-v1".into(),
-            samples_per_span: 77,
-            tone_spans: vec![
-                ProofToneSpan {
-                    base: [200, 30, 40],
-                    luma_tolerance: 3,
-                    bits_per_pixel: 5,
-                    ordering: ToneOrdering::ChromaProximity,
-                    byte_length: 123_456,
-                },
-                ProofToneSpan {
-                    base: [1, 2, 3],
-                    luma_tolerance: 0,
-                    bits_per_pixel: 1,
-                    ordering: ToneOrdering::BaseProximity,
-                    byte_length: 0,
-                },
-            ],
+            payload_encoding: "toned-v3".into(),
+            tone_field: Some(ProofToneField {
+                grid_size: 1,
+                bits_per_pixel: 20,
+                swatches: vec![[200, 30, 40], [216, 46, 56], [184, 14, 24]],
+            }),
         };
         let bytes = config.to_bytes().unwrap();
+        assert_eq!(&bytes[..4], b"WVPF");
         assert_eq!(ProofConfig::from_bytes(&bytes).unwrap(), config);
     }
 
@@ -855,13 +802,15 @@ mod tests {
             assert!(proof.stats.painted_pixels > 0);
             assert_eq!(proof.config.record_profile, profile);
             if tone.is_some() {
-                assert!(
-                    !proof.config.tone_spans.is_empty(),
-                    "{id} should carry palettes"
-                );
-                assert!(proof.config.tone_spans.iter().any(|s| s.bits_per_pixel > 0));
+                let tf = proof
+                    .config
+                    .tone_field
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{id} should carry tone_field swatches"));
+                assert!(tf.bits_per_pixel >= 16);
+                assert!(!tf.swatches.is_empty());
             } else {
-                assert!(proof.config.tone_spans.is_empty());
+                assert!(proof.config.tone_field.is_none());
             }
 
             let (profile_b, stream_b) = decode_record_png_to_chunk_stream(&proof.png).unwrap();
@@ -890,8 +839,8 @@ mod tests {
     #[test]
     fn palette_sampling_is_even_and_covers_ends() {
         assert_eq!(sampled_palette_indices(5, 10), vec![0, 1, 2, 3, 4]);
-        let s = sampled_palette_indices(1 << 20, 77);
-        assert_eq!(s.len(), 77);
+        let s = sampled_palette_indices(1 << 20, 48);
+        assert_eq!(s.len(), 48);
         assert_eq!(s[0], 0);
         assert_eq!(*s.last().unwrap(), (1 << 20) - 1);
         assert!(s.windows(2).all(|w| w[1] > w[0]));
@@ -902,24 +851,27 @@ mod tests {
         let (_, png) = render(CASES[0].0, CASES[0].1, CASES[0].2);
         let (_, descriptor) = decode_record_descriptor_from_png(&png, None).unwrap();
         let a = ProofLayout::for_descriptor(&descriptor).unwrap();
-        let b = ProofLayout::for_descriptor(&descriptor).unwrap();
+        let b = ProofLayout::from_config(ProofConfig::from_bytes(&a.config.to_bytes().unwrap()).unwrap()).unwrap();
         assert_eq!(a.cells, b.cells);
         assert!(a.cells.len() <= ProofLayout::cell_capacity());
         // Every cell is reachable, has a sensible pixel footprint, and
         // classifies back to itself.
         for (i, cell) in a.cells.iter().enumerate() {
             let pixels = a.cell_pixels(Corner::TopRight, cell);
-            assert!(pixels.len() >= 20 && pixels.len() <= 60, "cell {i}: {} px", pixels.len());
+            assert!(
+                pixels.len() >= 20 && pixels.len() <= 60,
+                "cell {i}: {} px",
+                pixels.len()
+            );
             let (x, y) = pixels[0];
             let (lx, ly) = (RECORD_SIZE - 1 - x, y);
             assert_eq!(a.cell_at(lx, ly), Some(i));
         }
-        // Every painted palette swatch matches the palette the decoder rebuilds.
+        // Every painted tone-field swatch matches the QR config directly.
         for cell in &a.cells {
-            if let CellRole::Palette { span, index } = cell.role {
-                let palette =
-                    TonedPalette::shared(a.config.tone_spans[span].groove_config()).unwrap();
-                assert_eq!(palette.color(index), cell.color);
+            if let CellRole::ToneField { index } = cell.role {
+                let tf = a.config.tone_field.as_ref().unwrap();
+                assert_eq!(tf.swatches[index], cell.color);
             }
         }
     }

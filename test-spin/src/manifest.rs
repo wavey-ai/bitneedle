@@ -156,7 +156,7 @@ pub fn manifest_report(png: &[u8], options: &crate::InspectionOptions<'_>) -> Re
         .context("failed to decode the record PNG")?;
     let descriptor = &decoded.descriptor;
     let parsed = record_core::parse_record_stream(&decoded.chunk_stream.bytes)
-        .context("failed to parse the BRS1 record stream")?;
+        .context("failed to parse the WVA1 record stream")?;
 
     let sidecar = sidecars::inspect(png, Some(&decoded.record_profile));
     let press = sidecar.press_metadata();
@@ -336,7 +336,7 @@ fn identity_section(
     ));
     section.push(ManifestRow::new(
         "Descriptor",
-        format!("BRD1 v{}, b={}", descriptor.version, descriptor.b_value()),
+        format!("WVR1 v{}, b={}", descriptor.version, descriptor.b_value()),
     ));
     section
 }

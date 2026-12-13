@@ -2,8 +2,8 @@
 
 Internet-Draft: draft-bitneedle-picture-record-format-07
 Intended status: Informational
-Date: 29 November 2026
-Expires: 29 May 2027
+Date: 12 December 2026
+Expires: 12 June 2027
 SPDX-License-Identifier: CC0-1.0
 
 ## Abstract
@@ -18,22 +18,22 @@ record descriptor. The main payload spiral contains a BRS1 Bitneedle Record
 Stream.
 
 BRS1 is payload-format independent. It carries one or more logical payload
-entries described by compact binary metadata and transported in CRC-protected,
-optionally signed, and optionally encrypted chunks. Tracks and explicit
-inter-track program gaps are expressed as disjoint ranges over the ordered
-payload-entry timeline. A conventional single-track record is a one-track case
-of the same multitrack-capable format.
+entries described by compact binary metadata and transported in CRC-protected
+and optionally encrypted chunks. Tracks and explicit inter-track program gaps
+are expressed as disjoint ranges over the ordered payload-entry timeline. A
+conventional single-track record is a one-track case of the same
+multitrack-capable format.
 
 This document specifies two registered groove geometry families. The
 Archimedean family cuts a constant-pitch spiral (BRD1 version 4). The
 vari-pitch family cuts a seeded modulated spiral (BRD1 version 5).
 
-This document also specifies four registered payload pixel encodings (`rgb`,
-`toned-v1`, `toned-v2` clockface multi-ring toning, and `toned-v3` continuous
-background tone fields with lossless causal blue-noise feedback), an optional
-BSC1 Bitneedle Sidecar container carried through groove and pair-sign modulation
-of auxiliary visual regions, and BPK1, an optional transport package for exact
-BRD1, BRS1, and BSC1 bytes before raster rendering.
+This document also specifies three active payload pixel encodings (`rgb`,
+`toned-v1`, and `toned-v3` continuous background tone fields with lossless
+causal blue-noise feedback; `toned-v2` is retired), an optional BSC1 Bitneedle
+Sidecar container carried through 2-2-2 RGB-LSB groove runs and pair-sign
+modulation of auxiliary visual regions, and BPK1, an optional transport package
+for exact BRD1, BRS1, and BSC1 bytes before raster rendering.
 
 ## Status of This Memo
 
@@ -48,12 +48,11 @@ Patent rights require a separate license.
 
 ## Changes from draft-06
 
-This revision brings the specification fully level with the reference
-implementation, registers lead-out geometry revision 4 (pressed dead wax),
-normatively specifies `toned-v1` and `toned-v2` (multi-ring tone clock), fixes
-several internal contradictions carried over from earlier drafts, and registers
-real-world physical record metadata segments 36 through 41. The substantive
-changes are:
+This revision aligns the specification with the reference implementation,
+registers lead-out geometry revision 4 (pressed dead wax), specifies `toned-v1`
+and `toned-v3` (retiring `toned-v2`), aligns BRS1 transport chunk framing with
+`record-core`, fixes internal contradictions from earlier drafts, and registers
+physical record metadata segments 36 through 42. The substantive changes are:
 
 * Section 6.1 specifies groove handedness (anticlockwise inward by default,
   clockwise inward when segment 34 is 1) and the normative `join_groove_chain`
@@ -66,12 +65,13 @@ changes are:
   for backward-compatible decoding. The fine band between programme and run-out
   is uniformly termed `silent_groove` (formerly `deadwax`).
 * Section 7.4 fixes stale version-2/3 cross-references (current descriptor
-  versions are 4 and 5), registers payload encoding code 2 (`toned-v2`), fixes
-  the canonical segment order so geometry and handedness segments (35, 34, 30)
-  always precede variable-length metadata in the header spiral, and registers
-  additive real-world vinyl metadata segments 36 through 41 (playback RPM, side
-  topology, centre hole kind, matrix/run-out number, composition copyright
-  C-line, and per-track credits).
+  versions are 4 and 5), retires payload encoding code 2 (`toned-v2`) and
+  segment 32 in favour of code 3 (`toned-v3`, segment 42), fixes the canonical
+  segment order so geometry and handedness segments (35, 34, 30) always precede
+  variable-length metadata in the header spiral, and registers additive vinyl
+  metadata segments 36 through 41 (playback RPM, side topology, centre hole
+  kind, matrix/run-out number, composition copyright C-line, and per-track
+  credits).
 * Section 7.12 aligns BSC1 pointer carrier flags with Section 13.2 (retiring
   flag 0x04 and documenting 0x08 leadIn, 0x10 silentGroove, 0x20 trailer).
 * Sections 7.15 through 7.22 specify the wire layouts of segments 33, 34, and
@@ -79,16 +79,17 @@ changes are:
 * Section 8.2 normatively specifies `toned-v1` Rec. 709 iso-luma candidate
   enumeration, base-proximity and chroma-proximity ordering, and MSB-first bit
   packing.
-* Section 8.3 specifies `toned-v2` (segment 32 Tone Clock Map, both version 1
-  single-ring wedges and version 2 multi-ring wheels, `pixel_angle`,
-  `pixel_radius`, frozen `blend_unit` and `blend_unit_across` splitmix64
-  finalizers, and gap-switch toggling).
+* Section 8.3 retains historical `toned-v2` (segment 32 Tone Clock Map) for
+  reference and marks encoding code 2 and segment 32 retired.
 * Section 8.4 specifies `toned-v3` (payload encoding code 3, segment 42 Tone
-  Field Map): continuous `N × N` (`1..=64`) RGB background grid with pure
-  integer bilinear interpolation, O(1) zero-cast equal-span RGB cube coding,
-  and 100% lossless causal blue-noise error feedback.
-* Section 12.1 adds tag 17 (`tone_clock_map`) and tag 18 (`tone_field_map`) to
-  the descriptor identity preimage when present.
+  Field Map): continuous `N × N` (`1..=64`) RGB background grid with exact
+  two's-complement integer bilinear interpolation, O(1) equal-span RGB cube
+  coding, and lossless causal blue-noise error feedback.
+* Section 9.7 through Section 9.11 specify compact BRS1 v2 transport chunks
+  (`varuint` length, `u32be` CRC-32, optional 12-byte nonce, and payload, with
+  no 64-byte per-chunk signature slot) and stream-metadata AEAD associated data.
+* Section 12.1 and Section 12.5 add tag 18 (`tone_field_map`) to both the
+  descriptor identity preimage and the cache identity preimage when present.
 
 Records written under draft-06 (lead-out geometry revision 3) remain readable:
 a decoder reads the revision from segment 35 and traces the corresponding
@@ -249,9 +250,12 @@ This document specifies:
 * the registered record profiles single45, single45vintage, ten, and lp
 * deterministic spiral tracing, the registered geometry families, and
   duplicate-pixel handling
-* the BRD1 binary record descriptor at versions 4 and 5 (and historical 2 and 3)
-* direct-RGB, toned-v1, and toned-v2 (tone clock) main-payload pixel mapping
-* the BRS1 compact binary stream metadata and chunk framing
+* the BRD1 binary record descriptor at versions 4 and 5, with 2-2-2 RGB-LSB
+  header and trailer pixel coding
+* direct-RGB, toned-v1, and toned-v3 (continuous tone field) main-payload pixel
+  mapping (`toned-v2` is retired)
+* the BRS1 compact binary stream metadata and compact CRC-protected chunk
+  framing
 * the canonical payload-entry, track-range, and track-gap model
 * the GAP1 program-silence payload container
 * the descriptor identity preimage, the release commitment, the deferred
@@ -274,7 +278,6 @@ BRS1 payload descriptors identify these containers by name.
     +-- BRS1 record stream
     |     compact binary metadata
     |     CRC-protected chunks
-    |     optional chunk signatures
     |     optional chunk encryption
     |
     +-- logical payload entries
@@ -309,7 +312,8 @@ Unless otherwise stated:
 
 * u8 is an unsigned 8-bit integer.
 * u16be, u32be, and u64be are unsigned integers in network byte order.
-* varuint is an unsigned LEB128-like integer limited to ten bytes and MUST use
+* varuint is an unsigned LEB128-like integer in the range `0 ..= 2^64 - 1`,
+  limited to ten bytes (whose tenth byte MUST NOT exceed `0x01`), and MUST use
   its shortest canonical encoding.
 * f64be is an IEEE 754 binary64 bit pattern encoded as u64be.
 * byte offsets are zero-based.
@@ -317,20 +321,27 @@ Unless otherwise stated:
 * CRC-32 means CRC-32/IEEE.
 * hashes in binary wire fields are stored as raw digest bytes.
 * APIs, manifests, and tools can present hashes as text.
-* every arithmetic operation specified here is IEEE 754 binary64 in the
-  written order, so an encoder and a decoder produce identical results.
+* floating-point operations in spiral tracing (Section 6), Rec. 709 luma
+  calculations (Sections 8.2 and 13.4), and vari-pitch modulation execute in
+  IEEE 754 binary64 in the written order; integer operations in `toned-v3`
+  (Section 8.4) and integer PRNGs (`splitmix64`, `xorshift32`, `mulberry32`)
+  execute in exact two's-complement or modular integer arithmetic as defined in
+  their sections.
 
 ### 2.3 Coordinate System
 
 The raster origin is the upper-left pixel. Positive x points right. Positive y
 points down.
 
-    centre_x = width / 2
-    centre_y = height / 2
-    start_angle = PI / 2
-    round_half_up(v) = floor(v + 0.5)
+    centre_x          = width / 2
+    centre_y          = height / 2
+    start_angle       = PI / 2
+    round_half_up(v)  = floor(v + 0.5)
+    round_half_away(v)= sign(v) * floor(abs(v) + 0.5)
 
-Spirals rotate clockwise.
+By default, spirals wind anticlockwise inward from 12 o'clock (`start_angle`).
+BRD1 segment 34 selects clockwise inward winding for the payload and lead-out
+spirals. The header spiral always winds anticlockwise inward.
 
 ### 2.4 Terms
 
@@ -396,14 +407,14 @@ revolution
     2. Separate authoring profiles define rendering methods.
 
 transport chunk
-    A CRC-protected, optionally signed, and optionally encrypted BRS1 unit.
+    A CRC-protected and optionally encrypted BRS1 unit.
 
 codec frame
     An internal unit of a payload codec.
 
 sidecar
-    An independent BSC1 auxiliary byte stream recovered through pair-sign
-    modulation of selected auxiliary pixels.
+    An independent BSC1 auxiliary byte stream recovered through 2-2-2 RGB-LSB
+    groove runs and pair-sign modulation of selected auxiliary pixels.
 
 package
     A BPK1 transport container with exact Bitneedle component bytes.
@@ -422,46 +433,40 @@ A conforming encoder MUST:
 * use a registered record profile
 * encode a valid BRD1 descriptor
 * select the descriptor version from the geometry family, per Section 7.2
-* include BRD1 segment types 1, 2, 4, and 7
+* include BRD1 segment types 1, 2, 4, 7, and 35
 * set BRD1 segment 2 to the exact BRS1 stream length
-* use a registered payload encoding, rgb or toned-v1, as declared by
-  BRD1 segment 7
+* use an active registered payload encoding (`rgb`, `toned-v1`, or `toned-v3`)
+  as declared by BRD1 segment 7
 * write a valid BRS1 stream along the main payload spiral
-* include at least one payload descriptor, payload entry, track, and chunk
+* include at least one payload descriptor, payload entry, track, and non-empty
+  chunk
 * map every track to a valid consecutive payload-entry range
 * encode every inter-track gap explicitly when a gap is present
-* ensure every payload entry belongs to exactly one track or one track gap
+* verify that every playable payload entry belongs to one track or one track gap
 * write a correct CRC-32 for every stored chunk payload
-* fill the fixed 64-byte signature slot in every chunk
-* use an all-zero signature slot when the chunk is unsigned
-* use a non-zero signature produced by the selected external signing profile
-  when the chunk is signed
 * use the same entry model for single-track and multitrack records
 * write segment 29 whenever it writes any segment of the deferred group, and
   write segments of the deferred group whenever it writes segment 29.
 
-A conforming encoder MUST derive the BSC1 carrier pair set from the record
-descriptor alone, per Section 13.3, so that a decoder reconstructs the same
-set.
+A conforming encoder MUST derive the BSC1 carrier plan from the record
+descriptor and encoded BRD1 byte length alone, per Section 13.3, so that a
+decoder reconstructs the same plan.
 
 ### 3.2 Decoders
 
 A conforming decoder MUST:
 
 * recover and validate BRD1
-* accept descriptor versions 4 and 5 (and historical versions 2 and 3 where supported)
+* accept descriptor versions 4 and 5
 * skip any unknown segment type except segment 35 (Section 7.14) and continue parsing
 * recover exactly the declared BRS1 length
 * decode compact BRS1 metadata
 * validate all metadata flags and indexes
 * parse all chunks through the exact stream end
-* verify each chunk CRC-32
-* distinguish all-zero unsigned signatures from non-zero signed chunks
-* verify non-zero signatures only when a signing profile and trusted key are
-  available
+* verify each chunk CRC-32 and reject zero-length chunks
 * validate payload-entry lengths and derived offsets
 * validate track and track-gap ranges
-* reject uncovered, overlapping, or multiply classified payload entries
+* reject uncovered, overlapping, or multiply classified playable payload entries
 * expose only track declarations as tracks.
 
 A decoder MUST use BRD1 segment 2 as the only BRS1 byte-length source.
@@ -491,23 +496,25 @@ only the canonical layout in Section 14.
     alpha:      8-bit
     container:  PNG/RGBA
 
-Other lossless containers MAY be used only when decoding yields identical RGBA
-samples at every encoded pixel.
+Other lossless containers (such as lossless WebP, uncompressed TIFF, BMP with
+alpha, QOI, TGA, PAM, or a raw `BNRGBA\0\0` buffer prefixed by little-endian
+`u32` width and height) MAY be used when decoding yields identical RGBA samples
+at every pixel.
 
 ### 4.2 Alpha Semantics
 
 Alpha is part of the exact RGBA carrier. BRD1 segment 2 determines the payload
 length.
 
-All pixels that contain BRD1 and BRS1 data MUST preserve the encoder alpha
-samples. A decoder MUST recover the main-payload byte count from BRD1 segment 2.
-It MUST continue until it recovers that byte count. It MUST calculate capacity
-from the registered spiral geometry.
-
-A decoder reading the payload spiral stops at the first traced pixel whose
-alpha sample is zero, and treats every pixel before it as carrier. An encoder
-MUST NOT write a zero alpha sample at a carrier pixel, because that pixel and
-every carrier pixel after it would be lost.
+All pixels that contain BRD1 and BRS1 data MUST have non-zero alpha (`255` in
+canonical output). A decoder reading the header or trailer spiral MUST reject a
+required carrier pixel whose alpha sample is zero. A decoder reading the main
+payload spiral stops scanning at the first traced pixel whose alpha sample is
+zero, then decodes the exact carrier pixel count required for the byte length in
+BRD1 segment 2. On opaque picture records, unused inner spiral pixels also have
+alpha `255`, so the decoder MUST truncate to the pixel count derived from BRD1
+segment 2 and the active payload encoding. An encoder MUST NOT write a zero
+alpha sample at any written carrier pixel.
 
 Registered carrier definitions assign data semantics to selected pixels. Other
 pixels carry the visual artwork.
@@ -521,7 +528,7 @@ for every profile, so the disc fills the canvas at every size and the physical
 diameter sets the proportions rather than the drawn size.
 
     scale       = outer_radius_px / (finished_diameter_mm / 2)
-    feature_px  = round_half_up((feature_mm / 2) * scale)
+    feature_px  = round_half_away((feature_mm / 2) * scale)
 
 The registered physical dimensions are:
 
@@ -537,10 +544,9 @@ The registered physical dimensions are:
 
 All values are millimetres. Profiles single45 and single45vintage additionally
 carry a 38.1 mm dink, with a 35.1 mm knockout inside it: the removable centre a
-listener pops out to leave the large hole behind. The knockout is derived
-rather than declared, as the dink less a 1.5 mm perforation either side, which
-is the dimension a plant actually specifies — a caliper laid across a knockout
-reads the moulded edge and comes back at 35.
+listener pops out to leave the large hole behind. The knockout is derived rather than declared, as the dink less a 1.5 mm
+perforation either side, which is the dimension a plant specifies. A caliper
+laid across a knockout reads the moulded edge and comes back at 35.
 
 The finished, outer-recorded, and inner-recorded diameters are the RIAA
 dimensional standard. The label diameter is the dimension that standard leaves
@@ -568,19 +574,16 @@ The derived pixel geometry is:
 
 All values are pixel radii, except the lead band, which is a thickness. The
 payload inner radius is the scaled inner recorded diameter of Section 5.1, and
-the label clearance is the difference that falls out of it: 26, 24, and 20
-pixels respectively. The clearance is a consequence of the registered physical
-geometry and not a free parameter. A profile that fixes it independently puts
-the last turn of the cut inside the minimum inside diameter of recording,
-closer to the label than a plant would cut, and narrows the trailer band that
-carries the second half of the BRD1 stream.
+the label clearance is the difference that falls out of it: 26, 39, 24, and 20
+pixels across `single45`, `single45vintage`, `ten`, and `lp`. The clearance is
+a consequence of the registered physical geometry rather than a free parameter.
 
-The margin radius is 283 for all three profiles, so every profile shares an
-outer rim thickness of 4 pixels. The lead-in band thickness is not shared: it
-is the gap between the margin radius and the scaled outer recorded diameter,
-and it is 6, 7, and 5 pixels respectively.
+The margin radius is 283 for all four profiles, so every profile shares an
+outer rim thickness of 4 pixels. The lead-in band thickness is the gap between
+the margin radius and the scaled outer recorded diameter: 6, 6, 7, and 5 pixels
+respectively.
 
-    margin_radius        = round_half_up((margin_diameter_mm / 2) * scale)
+    margin_radius        = round_half_away((margin_diameter_mm / 2) * scale)
     outer_rim_thickness  = outer_radius - margin_radius
     header_outer_radius  = outer_radius - 1
     payload_outer_radius = header_outer_radius - lead_in_band_thickness
@@ -588,15 +591,17 @@ and it is 6, 7, and 5 pixels respectively.
 
 The header metadata band lies between the payload outer radius and the header
 outer radius, which is 286 for every profile; the band is therefore 280 to 286
-on single45, 279 to 286 on ten, and 281 to 286 on lp. The trailer metadata band
-lies between the label radius and the payload inner radius.
+on `single45` and `single45vintage`, 279 to 286 on `ten`, and 281 to 286 on
+`lp`. The trailer metadata carrier consists of the run-out and locked groove
+traced in Sections 6.5 and 6.6.
 
-A cut need not carry its programme across the whole payload band. The radius
-at which the programme's groove stops is the cut inner radius, declared in the
-BRD1 prefix; it lies at or above the payload inner radius. Everything between
-the cut inner radius and the payload inner radius is the lead-out band, cut
-per Section 6.5. A record whose programme reaches the payload inner radius
-declares a cut inner radius of zero and has no lead-out band.
+A cut need not carry its programme across the whole payload band. The radius at
+which the programme groove stops is the cut inner radius, declared in the BRD1
+prefix; when non-zero it lies at or above the profile's programme floor
+(Section 6.5.2). Below the cut inner radius, the groove continues through the
+silent groove, run-out, and locked groove of Section 6.5. A record declaring a
+cut inner radius of zero omits the silent groove and traces its run-out and
+locked groove inside `payload_inner_radius` per Section 6.5.3.
 
 ### 5.2 Registered Profile Codes
 
@@ -668,17 +673,27 @@ pixel wide without ever breaking 8-connectivity. A decoder MUST apply this exact
 thinning rule in the same band order because payload byte order follows the
 thinned pixel sequence.
 
-For the main payload spiral, `pitch` is the BRD1 b_value, `outer` is the
-payload outer radius, and `inner` is zero. The traced pixel sequence is then
-filtered by radius: a pixel at distance at most the programme stop radius
-(payload inner radius when `cut_inner_radius` is zero, or the declared cut
-floor) is discarded, a pixel at distance below the payload outer radius is a
-payload carrier pixel in trace order, and any remaining pixel belongs to the
-lead-in band.
+For the main payload spiral, `pitch` is the BRD1 `b_value`, `outer` is the
+payload outer radius, and `inner` is zero. After `join_groove_chain`, each kept
+pixel `(x, y)` is classified by integer Euclidean distance
+`distance = sqrt((x - centre_x)^2 + (y - centre_y)^2)` against the profile's
+`programme_inner_radius` (`ceil(programme_floor)` of Section 6.5.2: `175, 175,
+135, 113` at revision 4; `164, 151, 126, 106` at revision 3):
 
-A decoder MUST reproduce this walk and thinning rule exactly, including the
-order of the floating-point operations above, because the payload byte order is
-the pixel order the walk produces.
+* pixels with `distance <= programme_inner_radius` are discarded
+* pixels with `programme_inner_radius < distance < payload_outer_radius` form
+  the ordered payload carrier mask
+* remaining pixels (`distance >= payload_outer_radius`) are marked as lead-in
+  mask pixels and excluded from payload bytes.
+
+A decoder MUST filter the payload mask at `programme_inner_radius` rather than
+`cut_inner_radius`. Rounded grid coordinates and vari-pitch radial dither allow
+valid pixels on the final programme turn to fall at `distance <= cut_inner_radius`;
+filtering by `cut_inner_radius` drops carrier pixels and corrupts BRS1 recovery.
+
+A decoder MUST reproduce this walk and thinning rule in the exact floating-point
+operation order above, because payload byte order follows the thinned pixel
+sequence.
 
 ### 6.2 Archimedean Family
 
@@ -696,7 +711,6 @@ A descriptor that omits segment 30 declares the Archimedean family.
 
 Family code 1 is vari-pitch. It cuts the same mean pitch with a seeded
 modulation, declared by BRD1 segment 30 and carried only by a version-5
-(or historical version-3) descriptor.
 descriptor.
 
 #### 6.3.1 Declared Parameters
@@ -724,7 +738,7 @@ respectively.
 
 The sweep angle is fixed before the walk begins:
 
-    sweep_theta  = max((outer - inner) / pitch, 0)
+    sweep_theta  = max((outer - inner) / pitch, 1e-9)
     total_turns  = max(sweep_theta / TAU, 1.0)
 
 where TAU is 2 * PI. For the main payload spiral, `inner` is zero, so
@@ -832,43 +846,51 @@ in the same order and therefore integrate identically.
 The mean pitch of a vari-pitch cut is the declared b_value, so capacity fitting
 against b_value carries over from the Archimedean family.
 
-### 6.4 Metadata Spirals
+### 6.4 Header Metadata Spiral
 
-The header and trailer metadata spirals are always Archimedean, whatever family
-the payload spiral uses. Their pitches are fixed by the profile:
+The header (lead-in) metadata spiral is always Archimedean and ALWAYS winds
+anticlockwise inward (`clockwise = false`), regardless of BRD1 segment 34 or
+segment 30, because a cold decoder must read the header spiral before it knows
+the record's handedness or groove family. Its pitch is fixed by the profile:
 
-    header_pitch  = max(header_outer_radius - payload_outer_radius, 1)
-                    / (2 * PI * 2.0)
-    trailer_pitch = max(payload_inner_radius - label_radius, 1)
-                    / (2 * PI * 2.0)
+    header_pitch = max(header_outer_radius - payload_outer_radius, 1)
+                   / (2 * PI * 2.0)
 
-The header metadata spiral uses two turns, from the header outer radius inward
-to the payload outer radius. The trailer metadata spiral also uses two turns,
-from the payload inner radius inward to the label radius. Each band keeps only
-traced pixels strictly between its two radii.
+The trace walks from `outer = header_outer_radius` (`286`) to
+`inner = payload_outer_radius`, applies `join_groove_chain`, and trims the
+result to a single contiguous window `traced[first..last]` using integer pixel
+distance `distance(x, y) = sqrt((x - centre_x)^2 + (y - centre_y)^2)`:
 
-The trailer's two turns are cut across the whole label clearance, so the gap
-between them is half that clearance: 13, 12, and 10 pixels. That gap is not
-slack. A pressed record carries its matrix and stamper marks in the smooth
-band inside the last groove, and a trailer that fills its clearance with turns
-leaves nowhere to put them.
+* `first` is the index of the first traced pixel with
+  `distance < header_outer_radius`
+* `last` is one past the index of the final traced pixel with
+  `distance > payload_outer_radius` (clamped to at least `first`).
 
-BRD1 is one logical byte stream written to the header first and then continued
-in the trailer.
+Slicing a contiguous `[first..last]` window preserves pixels on the outer turn
+whose rounded grid distance oscillates slightly above `header_outer_radius`
+after `first`. A decoder MUST NOT apply a per-pixel radius filter here.
+
+BRD1 is one logical byte stream written to the header spiral first (up to
+`floor(P_header * 6 / 8)` octets) and continued, when longer, across the
+trailer carrier (the run-out and locked groove of Sections 6.5 and 6.6).
 
 ### 6.5 The Lead-Out
 
-Where a record declares a non-zero cut inner radius, the groove continues past
-the programme to the label. It does so in three bands of one continuous groove
-rather than three disconnected spirals:
+The lead-out continues inward from the programme across three bands traced as
+one continuous groove:
 
-    programme  ->  silent_groove  ->  run-out  ->  locked groove
+    silent_groove  ->  run-out  ->  locked groove
 
 The `silent_groove` (called `deadwax` in draft-05 and draft-06) is a fine band
 at 2.0 px centre-to-centre separation (one pixel groove plus one pixel daylight).
 The run-out is one or more widely spaced rings. The locked groove is a closed
-ring that does not descend at all. A traversal passes from the last programme
-pixel through all three with one shared occupied-pixel map and continuous angle.
+ring at constant radius. `trace_lead_out` initializes a fresh occupied-pixel
+map for the lead-out and shares that map (and `join_groove_chain` boundary
+protection) across `silent_groove -> run-out -> locked groove`. When
+`cut_inner_radius > 0`, the lead-out begins at the angle reached by walking the
+main groove pitch schedule while `radius > cut_inner_radius`; when
+`cut_inner_radius == 0`, it begins at `start_angle` (`PI / 2`) with zero
+silent-groove pixels.
 
 Every radius below is in the pixel units of Section 5.1, and every millimetre
 is converted at that profile's own scale (`scale = 287 / (finished_diameter_mm / 2)`).
@@ -916,8 +938,8 @@ the IEC 60098 run-out and bare land intact while maximising side capacity.
 #### 6.5.3 Revision 4 Run-Out Extent
 
 Let `nominal = pressed_lead_out_nominal_mm * scale` and
-`least = pressed_lead_out_min_mm * scale`. For a filled lead-out starting from
-the programme's `cut_inner_radius` (`edge`):
+`least = pressed_lead_out_min_mm * scale`. When `cut_inner_radius` is non-zero
+(`edge = cut_inner_radius`):
 
     room_turns   = max(edge - lock_radius - least, 0) / silent_groove_step_px
     silent_turns = fill_silent_groove_max  if room_turns >= fill_silent_groove_max
@@ -925,8 +947,14 @@ the programme's `cut_inner_radius` (`edge`):
     entry_radius = min(max(edge - silent_turns * silent_groove_step_px,
                            lock_radius + least),
                        edge)
+
+When `cut_inner_radius` is zero (`None`), `silent_turns = 0` and
+`entry_radius = max(payload_inner_radius - min_turn_separation_px, lock_radius + least)`.
+
+In both cases:
+
     room         = max(entry_radius - lock_radius, 0)
-    turns        = max(round(room / nominal), pressed_lead_out_min_turns)
+    turns        = max(round_half_away(room / nominal), pressed_lead_out_min_turns)
     if room / turns < least:
         turns    = max(floor(room / least), pressed_lead_out_min_turns)
     pitch        = max(room / turns, min_turn_separation_px)
@@ -937,58 +965,77 @@ full sides.
 
 #### 6.5.4 Revision 3 Constants and Tapered Extent (Historical)
 
-Records declaring revision 3 in segment 35 use:
+Records declaring revision 3 (or lower values accepted by legacy compatibility
+paths) use:
 
-    lock_groove_clearance_mm   = 1.0  (draft-06 prose stated 3.5; code used 1.0 on rev 3)
-    run_out_inner_gap_px       = 10.0
-    run_out_turn_separation_px = 16.0
-    run_out_taper              = 1.5
-    run_out_ring_factor        = 2.0
-    lock_merge_px              = 1.0
+    lock_groove_clearance_mm       = 1.0
+    run_out_inner_gap_px           = 10.0
+    run_out_turn_separation_px     = 16.0
+    run_out_min_turn_separation_px = 2.5
+    run_out_min_turns              = 2.0
+    run_out_taper                  = 1.5
+    run_out_ring_factor            = 2.0
+    silent_groove_max_turns        = 6.0
+    lock_merge_px                  = 1.0
 
-Decoders supporting revision 3 MUST trace its tapered run-out ladder from
-`label_radius + lock_groove_clearance_mm * scale` as implemented by
-`lead_out_geometry_with_extent_at(..., revision = 3)`.
+Under revision 3, `lock_radius = label_radius + lock_groove_clearance_mm * scale`,
+and `programme_inner_radius` (`ceil(lock_radius + 2 * 2.5 + 2 * 2.0)`) is `164`
+on `single45`, `151` on `single45vintage`, `126` on `ten`, and `106` on `lp`.
+For `cut_inner_radius > 0`, the silent groove caps at `6.0` turns (`12.0 px`)
+above the nearest tapered gap-ladder entry (`gaps[k] = min(10.0 * 1.5^k, 16.0)`
+scaled across `2 * base_turns` rings, or `2` rings minimum with `5.0 px` minimum
+descent).
 
 #### 6.5.5 The Run-Out Walk
 
-The run-out is walked as `turns` revolutions from `entry_radius` toward
-`lock_radius`. For revision 4 every turn descends at constant radial pitch
-`pitch`; for revision 3 each turn descends linearly between its tapered
-boundaries. The walk begins at the angle where the silent groove ended and
-proceeds in the record's handedness, stepping by Section 6.1.
+Let `handoff = entry_radius`, `base_pitch = silent_groove_step_px / (2 * PI)`,
+and `descent = max(handoff - lock_radius, 0)`. From the per-turn radial gap list
+`gaps` (length `ceil(turns)` with constant `pitch` in revision 4, or tapered in
+revision 3), build `boundaries[0] = handoff` and
+`boundaries[k] = handoff - descent * sum(gaps[0..k]) / max(sum(gaps), 1e-9)`.
+At radius `r`, `run_out_gap_at_radius(r)` selects the outermost turn `t` with
+`r >= boundaries[t + 1]` (or the final turn) and sets
+`local_pitch = max(boundaries[t] - boundaries[t + 1], 1e-6) / (2 * PI)` and
+`factor = local_pitch / base_pitch`.
 
-The walk ends where it meets the locked groove: an encoder and a decoder MUST
-end the walk at the first step whose radius is within `lock_merge_px` (1.0 px)
-of `lock_radius` and MUST NOT emit that step. The angle reached becomes the
-start angle of the locked groove of Section 6.6.
+The walk runs by Section 6.1 from `outer = handoff` to
+`inner = lock_radius + lock_merge_px` (`stop_radius`), continuing while
+`radius >= stop_radius` and stopping as soon as `radius < stop_radius`, followed
+by `join_groove_chain` (protecting the last silent-groove pixel when present).
+The final `end_angle` becomes the start angle of the locked groove.
 
 #### 6.5.6 The Silent Groove Band
 
-The silent groove sits immediately inside the programme's `cut_inner_radius`
-down to `entry_radius` at `silent_groove_step_px` (2.0 px per turn), capped at
-`silent_groove_max_turns` (6.0 turns) and holding 2 to 3 turns in fill mode.
-It carries no BRS1 audio bytes, but its pixels are an addressable carrier for
-BSC1 sidecar data (carrier flag `0x10`) and optional claims declared by segment
-33 (Section 7.15).
+When `cut_inner_radius > 0` and `cut_inner_radius > entry_radius + 0.5`, the
+silent groove walks from `outer = cut_inner_radius` to `inner = entry_radius` at
+`pitch = silent_groove_step_px / (2 * PI)` (`2.0 px` per turn), holding 2 to 3
+turns in revision-4 fill mode (or zero pixels when
+`cut_inner_radius <= entry_radius + 0.5`). It carries no BRS1 audio bytes; its
+pixels form BSC1 groove carrier `0x10` (`silentGroove`) and optional claims in
+segment 33 (Section 7.15).
 
 ### 6.6 The Locked Groove
 
-The locked groove is one complete revolution at lock_radius, walked from the
-angle the run-out reached, in the record's handedness, stepping by the common
-trace of Section 6.1.
+The locked groove closes one revolution at `lock_radius` from the run-out's
+`end_angle` in the record's handedness using integer-ring stepping:
 
-Its pixel sequence is cyclic. A traversal that walks off the end of the locked
-groove returns to the first pixel of the locked groove and not to the first
-pixel of the run-out above it: the run-out is walked once and the locked
-groove forever. This is the property that makes it a locked groove rather than
-the last turn of a spiral, and a decoder MUST reproduce it.
+    lock_pixels = max(round_half_up(2 * PI * lock_radius), 1)
+    lock_step   = (2 * PI) / lock_pixels
 
-The run-out and the locked groove together are the trailer carrier. They are
-one ordered pixel sequence, and the second half of the BRD1 stream is written
-across it. The guaranteed capacity of that carrier is 512 bytes on every
-registered profile at every extent. A profile at a wider extent holds more,
-and that surplus is addressable groove which this document does not promise.
+For `index` in `0 .. lock_pixels - 1`, with
+`lock_angle = end_angle - lock_step * index` (when `clockwise` is true) or
+`end_angle + lock_step * index` (when `clockwise` is false), the pixel at
+`(round_half_up(centre_x + lock_radius * cos(lock_angle)),
+  round_half_up(centre_y - lock_radius * sin(lock_angle)))` is emitted if not
+already marked in the lead-out's shared `occupied` map. `join_groove_chain` then
+thins the locked-groove slice (protecting the final run-out pixel when present).
+
+The run-out and locked groove together form the finite ordered pixel sequence of
+the trailer carrier. Any BRD1 bytes exceeding header-spiral capacity spill into
+the front of this sequence, and any remaining pixels are available to BSC1
+carrier `0x20` (`trailer`). The trailer carrier holds at least 512 bytes on
+every registered profile at every cut extent. Looping at the end of playback is
+player behaviour rather than cyclic byte wrapping in the carrier.
 
 ## 7. BRD1 Record Descriptor
 
@@ -1047,8 +1094,8 @@ blue-noise dithering along the spiral:
   like the wider-pitch lead-in and dead wax of a pressed vinyl record, while
   still blending harmoniously with dark, vivid, and white artwork.
 * The silent groove follows the programme's tone directly with matching
-  blue-noise grain so empty carrier pixels transition seamlessly from the
-  programme.
+  blue-noise grain so empty carrier pixels continue without a visible step from
+  the programme.
 * Written descriptor pixels and empty unused carrier pixels in the same band
   share one continuous toning and blue-noise pass, eliminating visible seams
   at the end of the descriptor.
@@ -1078,14 +1125,12 @@ the segment-stream length. A decoder MUST parse exactly the declared segment
 count and MUST reject a descriptor whose parsed count differs. The main-groove
 b_value MUST decode finite and positive.
 
-The cut inner radius is the radius at which the programme's groove stops, in
-the same pixel units as the profile geometry of Section 5.1. A value of zero
-declares that the programme reached the payload inner radius and that the
-record has no lead-out band; a decoder MUST then ignore the lead-out b_value.
-A non-zero value MUST lie at or above the profile's programme floor
-(`ceil(programme_floor)` under revision 4, or greater than `payload_inner_radius`
-under revision 3) and at most `payload_outer_radius`, and the lead-out `b_value`
-MUST decode finite and positive.
+The cut inner radius is the radius at which the programme groove stops, in the
+pixel units of Section 5.1. When zero, the encoder writes `0.0` for the
+lead-out `b_value`, omits the silent groove, and places the run-out inside
+`payload_inner_radius` per Section 6.5.3. When non-zero, encoders place it in
+`[programme_inner_radius, payload_outer_radius]` and MUST write a finite,
+positive lead-out `b_value` (`silent_groove_b`).
 
 The lead-out `b_value` (also called `silent_groove_b`) is the pitch of the
 silent groove band of Section 6.5.6. It is a pitch and not a turn count, for
@@ -1204,14 +1249,16 @@ present the identifier in a human-readable form such as rel_....
 The created-at field MUST contain an unsigned 64-bit count of milliseconds
 since the Unix epoch. APIs can present this value as an ISO-8601 string.
 
-The canonical segment order an encoder writes places fixed framing and
-trailer-geometry segments first — `1, 2, 4, 7, 35, 34, 30` — before
-variable-length display metadata, signatures, carrier maps, and additive
-segments (`5, 6, 8, 9, 10, 11, 13, 14, 24, 25, 36, 37, 38, 39, 40, 41, 16, 21,
-22, 32, 33, 23, 26, 27, 28, 29, 31`). Putting segments 35, 34, and 30 first
-guarantees that a spilled descriptor always carries lead-out geometry revision,
-handedness, and spiral family inside the header spiral alone before the trailer
-is traced. A decoder accepts any segment order.
+The canonical segment order written by encoders places fixed framing and
+trailer-geometry segments first (`1, 2, 4, 7, 35, 34, 30`), followed by display
+metadata, signatures, carrier maps, deferred fields, and additive vinyl
+segments (`5, 6, 8, 9, 10, 11, 13, 14, 24, 25, 16, 21, 22, 42, 23, 26, 27, 28,
+29, 31, 33, 36, 37, 38, 39, 40, 41`). Placing segments 35, 34, and 30 ahead of
+variable-length fields guarantees that any spilled descriptor carries lead-out
+geometry revision, handedness, and spiral family inside the header spiral alone
+before the trailer is traced. A decoder accepts any segment order when the
+descriptor fits in the header spiral, and requires segments 35, 34, and 30 in
+the header portion whenever the descriptor spills into the trailer.
 
 Registered payload-encoding codes are:
 
@@ -1224,12 +1271,11 @@ Registered payload-encoding codes are:
     | 3    | toned-v3           |
     +------+--------------------+
 
-A toned-v1 descriptor MUST include exactly one segment 22 carrier map and MUST
-omit segments 32 and 42. Encoding code 2 (`toned-v2`) and segment 32 are
-retired and superseded by `toned-v3` (code 3, segment 42); canonical encoders
-MUST NOT emit them and decoders are not required to accept them. A toned-v3
-descriptor MUST include exactly one segment 42 tone field map and MUST omit
-segments 22 and 32. An rgb descriptor MUST omit segments 22, 32, and 42.
+A toned-v1 descriptor MUST include one segment 22 carrier map and MUST omit
+segment 42. Encoding code 2 (`toned-v2`) is retired and rejected by decoders;
+retired segment 32 is unrecognised and skipped under Section 7.3 if encountered.
+A toned-v3 descriptor MUST include one segment 42 tone field map and MUST omit
+segment 22. An rgb descriptor MUST omit segments 22 and 42.
 
 ### 7.5 Descriptor CRC-32
 
@@ -1311,15 +1357,17 @@ Segment 27 carries ISRCs one per recording:
     |        |      | 12 ASCII characters)               |
     +--------+------+------------------------------------+
 
-The segment length MUST equal `2 + count * 14`. Track indexes MUST ascend
-strictly, so one track carries at most one code. Each code MUST be canonical:
-uppercase and unhyphenated, two alphabetic country characters, three
-alphanumeric registrant characters, then seven digits of year and designation.
+The segment length MUST equal `2 + count * 14`, and encoders write `count >= 1`.
+Track indexes MUST ascend strictly, so one track carries at most one code.
+Encoders MUST write canonical codes: uppercase and unhyphenated, two alphabetic
+country characters, three alphanumeric registrant characters, then seven digits
+of year and designation (decoders MAY normalize ASCII case, spaces, and
+hyphens).
 
 Segment 28 carries a release barcode as 12, 13, or 14 ASCII digits, being
-UPC-A, EAN-13, or GTIN-14. The final digit MUST be a valid mod-10 check digit,
-computed over the preceding digits with weights of 3 and 1 alternating from the
-right.
+UPC-A, EAN-13, or GTIN-14 (decoders MAY strip ASCII spaces and hyphens before
+checking length). The final digit MUST be a valid mod-10 check digit, computed
+over the preceding digits with weights of 3 and 1 alternating from the right.
 
 ### 7.9 Deferred Attestation
 
@@ -1358,11 +1406,10 @@ The cache store format is a separate profile.
 
 ### 7.11 Spiral Geometry
 
-Segment 30 declares the groove geometry family. A version-4 (or historical
-version-2) descriptor does not carry it, and its absence declares the
-Archimedean family. A version-5 (or historical version-3) descriptor MUST carry
-exactly one, and a decoder MUST reject segment 30 in a version-4 or version-2
-descriptor.
+Segment 30 declares the groove geometry family. A version-4 descriptor MUST NOT
+carry segment 30, and a decoder MUST reject segment 30 in a version-4
+descriptor. Encoders write version 5 with segment 30 for non-Archimedean cuts
+(decoders treat a version-5 descriptor without segment 30 as Archimedean).
 
     +--------+------+--------+-------------------------------+
     | Offset | Size | Type   | Meaning                       |
@@ -1407,7 +1454,8 @@ The value requirements are:
 * depth MUST be finite, greater than zero, and at most 0.45
 * fire MUST be finite and at least zero, and `depth + fire` MUST be at most
   0.45
-* definition and sheen are clamped to the range 0 to 1 when they are used
+* definition and sheen MUST be finite and in `0.0 ..= 1.0`; a decoder MUST
+  reject values outside that range
 * each tuning constant MUST be finite and within its range in Section 6.3.1.
 
 Section 6.3 defines how these values trace a groove.
@@ -1451,10 +1499,12 @@ under. It carries the trailer's tone where the record was cut in one.
     +--------+------+---------------------------------+
 
 The segment is sized rather than versioned, as Section 7.11 is. A payload of
-one octet declares the revision alone, and the trailer follows the wheel of
-segment 32. A payload of four octets adds the base tone of Section 7.1.1, and
-the trailer is painted in one palette around that tone. A longer payload from
-a later writer decodes to these fields.
+one octet declares the revision alone. A payload of four octets adds an
+optional advisory 3-byte `[R, G, B]` trailer base or mean tone used during
+visual rendering (Section 7.1.1); decoding under 2-2-2 RGB-LSB (Section 7.1)
+does not depend on these three colour octets. A longer payload from a later
+writer decodes to these leading fields; a payload of 0, 2, or 3 octets MUST be
+rejected.
 
 Revision 4 is the pressed dead-wax geometry of Sections 6.5.1 through 6.5.3:
 IEC 60098 finishing-groove lock radius (48.2 mm on 7", 52.8 mm on 10" and 12"),
@@ -1482,15 +1532,9 @@ segment existed was written before revision 1 existed. An encoder claiming any
 later revision MUST say so explicitly. Absence is not an assertion of a
 geometry that a later revision introduced.
 
-No decoder is required to trace revision 0. A record carrying it cannot be
-read for the unrelated reason of Section 7.1, and a decoder that declines it
-declines it by name rather than by CRC failure.
-
-A decoder MUST reject a record whose revision it does not recognise. This is
-the one segment it may not skip, and the reason is that the trailer is derived
-rather than described. Every other unregistered segment is a feature the
-decoder does without; this one says the band beneath its own trailer was drawn
-by constants it does not have.
+A decoder MUST reject any revision greater than the highest revision it
+implements (`4` for this document). Reference decoders trace revision 4 for
+`revision == 4` and revision 3 for historical values below `4`.
 
 An encoder MUST write this segment. An encoder conforming to this document
 MUST write revision 4.
@@ -1498,25 +1542,30 @@ MUST write revision 4.
 ### 7.15 Silent Groove Extent
 
 Segment 33 declares the rendered silent-groove band between the programme stop
-radius and the run-out entry radius, its addressable carrier capacity, and an
+radius and the run-out entry radius, an advisory carrier capacity, and an
 optional four-byte claim tag:
 
-    +--------+------+--------+-------------------------------------+
-    | Offset | Size | Type   | Meaning                             |
-    +--------+------+--------+-------------------------------------+
-    | 0      | 2    | u16be  | outer_radius (px)                   |
-    | 2      | 2    | u16be  | inner_radius (px, < outer_radius)   |
-    | 4      | 4    | u32be  | pixel_capacity                      |
-    | 8      | 1    | u8     | encoding code (0 rgb, 1 toned-v1,   |
-    |        |      |        | 2 toned-v2)                         |
-    | 9      | 4    | u32be  | byte_capacity                       |
-    | 13     | 4    | bytes  | optional claim tag (non-zero ASCII) |
-    | 17     | 4    | u32be  | optional claimed_byte_length        |
-    +--------+------+--------+-------------------------------------+
+    +--------+------+--------+---------------------------------------+
+    | Offset | Size | Type   | Meaning                               |
+    +--------+------+--------+---------------------------------------+
+    | 0      | 2    | u16be  | outer_radius (px)                     |
+    | 2      | 2    | u16be  | inner_radius (px, < outer_radius)     |
+    | 4      | 4    | u32be  | pixel_capacity                        |
+    | 8      | 1    | u8     | encoding code (0 unpainted,           |
+    |        |      |        | 1 grayscale nibble, 2 toned)          |
+    | 9      | 4    | u32be  | byte_capacity                         |
+    | 13     | 4    | bytes  | optional claim tag (4 non-zero bytes) |
+    | 17     | 4    | u32be  | optional claimed_byte_length          |
+    +--------+------+--------+---------------------------------------+
 
-Length is 13 octets when unclaimed or 21 octets when claimed. A decoder MUST
-reject `inner_radius >= outer_radius`, `claimed_byte_length > byte_capacity`,
-or a claim tag of four zero octets.
+Encoders write 13 octets when unclaimed or 21 octets when claimed (sized
+decoders read the first 13 octets when `< 21` and the first 21 octets when
+`>= 21`). A decoder MUST reject payloads shorter than 13 octets,
+`inner_radius >= outer_radius`, `claimed_byte_length > byte_capacity`, or a
+claim tag of four zero octets. Note that BSC1 groove carrier `0x10`
+(`silentGroove`, Section 13.3.2) always packs 6 bits per pixel via 2-2-2
+RGB-LSB (`floor(pixel_capacity * 6 / 8)` octets) regardless of the advisory
+`encoding` and `byte_capacity` fields here.
 
 ### 7.16 Groove Handedness
 
@@ -1554,20 +1603,20 @@ profile nominal speed (33.33 RPM for `lp`, 45 RPM otherwise).
 Segment 37 declares a record face's position in a multi-side or multi-disc
 release:
 
-    +-------------------+-------+--------------------------------------+
-    | Field             | Type  | Meaning                              |
-    +-------------------+-------+--------------------------------------+
-    | side_len          | u8    | length of side label (1 to 16)       |
-    | side              | UTF-8 | side identifier (e.g., "A", "B", "AA")|
-    | flags             | u8    | bit 0: disc_number, bit 1: disc_count,|
-    |                   |       | bit 2: set_id (other bits MUST be 0) |
-    | [disc_number]     | u8    | 1-based disc index (when bit 0 set)  |
-    | [disc_count]      | u8    | total discs in set (when bit 1 set)  |
-    | [set_id]          | 16 B  | shared 16-byte release-set ULID      |
-    +-------------------+-------+--------------------------------------+
+    +--------+------+-------+--------------------------------------------+
+    | Offset | Size | Type  | Meaning                                    |
+    +--------+------+-------+--------------------------------------------+
+    | 0      | 1    | u8    | disc_number (1-based, at least 1)          |
+    | 1      | 1    | u8    | disc_count (0 when unstated, else >= disc) |
+    | 2      | 1    | u8    | side_len (1 to 16)                         |
+    | 3      | L    | UTF-8 | side identifier (e.g., "A", "B", "AA")     |
+    | 3+L    | 16   | bytes | optional shared 16-byte release-set ULID   |
+    +--------+------+-------+--------------------------------------------+
 
-When both `disc_number` and `disc_count` are present, `disc_number` MUST be at
-least 1 and at most `disc_count`.
+`disc_number` MUST be at least 1. `disc_count` MUST be either `0` (unstated) or
+at least `disc_number`. `side_len` (`L`) MUST lie in `1 ..= 16`. The segment
+payload length MUST equal either `3 + L` (no `set_id`) or `3 + L + 16` (`set_id`
+present); any other length MUST be rejected.
 
 ### 7.19 Centre Hole Kind
 
@@ -1618,12 +1667,12 @@ split singles, and featured artists):
     +-------------------+--------+-------------------------------------+
 
 Each entry MUST carry a non-empty artist or credits string, and `track_index`
-values MUST be unique within the segment.
+values MUST be strictly ascending across the segment.
 
 ## 8. Main Payload Pixel Mapping
 
-BRD1 segment 7 selects the main-payload encoding. In both encodings the carrier
-pixels are the payload carrier pixels of Section 6.1, in trace order.
+BRD1 segment 7 selects the main-payload encoding. In every active encoding the
+carrier pixels are the payload carrier pixels of Section 6.1, in trace order.
 
 ### 8.1 rgb
 
@@ -1684,9 +1733,9 @@ Every toned palette is uniquely and deterministically defined by the four-tuple
 
        Y(r, g, b) = 0.2126 * r + 0.7152 * g + 0.0722 * b
 
-   Let `target = round_half_away_from_zero(Y(base))`.
+   Let `target = round_half_away(Y(base))`.
 2. Enumerate every 8-bit sRGB colour `(r, g, b)` whose rounded luma satisfies
-   `target - luma_tolerance <= round(Y(r, g, b)) <= target + luma_tolerance`.
+   `target - luma_tolerance <= round_half_away(Y(r, g, b)) <= target + luma_tolerance`.
    Fail if fewer than `2^bits_per_pixel` colours qualify.
 3. Sort all qualifying candidates in ascending order of distance to `base`,
    breaking ties lexicographically by `(r, g, b)`:
@@ -1802,17 +1851,37 @@ by pure integer bilinear interpolation, O(1) equal-span RGB cube coding, and
     u8       version = 1
     u8       bits_per_pixel (1..=24)
     u8       feedback_q8 (0..=224; house default 168)
-    u8       gap_lightness_q8 (0..=255; 0 keeps gaps seamless)
+    u8       gap_lightness_q8 (0..=255; 0 keeps gaps unlifted)
     u8       grid_size N (1..=64; 1 = flat single tone, 32 = standard)
     u8       flags (bit 0 = raw_8bit_cells; other bits MUST be 0)
     varuint  cell_payload_length
-    bytes    cell_payload (N*N*3 raw RGB bytes if bit 0 set; else Brotli-
-             compressed scanline 5-bit delta values in 0..=31, where each
-             channel q5 = (prev_q5 + delta) & 31 and rgb = (q5 * 255 + 15) / 31)
-    varuint  gap_switch_count
-    varuint  gap_switch_offsets[gap_switch_count] (strictly increasing, > 0)
+    bytes    cell_payload (N*N*3 raw RGB bytes in row-major (gy, gx) order if
+             bit 0 set; else Brotli-compressed scanline 5-bit delta values in
+             0..=31, decompressed length N*N*3)
+    varuint  gap_switch_count (0..=65536)
+    varuint  gap_switch_offsets[gap_switch_count] (strictly increasing byte
+             offsets, each > 0 and < BRS1 stream_byte_length)
 
-#### 8.4.2 Equal-Span Cube and Pure-Integer Bilinear Interpolation
+When `raw_8bit_cells` (flag bit 0) is clear, 5-bit channel quantization and
+scanline delta coding operate in row-major cell order `(gy = 0..N-1, gx = 0..N-1)`
+and channel order `{R, G, B}` with `prev_q5 = [0, 0, 0]` initialized before
+cell `(0, 0)` using integer truncating division:
+
+    quantize_5bit(c)   = (c * 31 + 127) / 255
+    delta[ch]          = (q5[ch] - prev_q5[ch]) & 31
+    q5[ch]             = (prev_q5[ch] + delta[ch]) & 31
+    dequantize_5bit(q) = (q * 255 + 15) / 31
+
+Decoders MUST cap Brotli decompression at `N * N * 3 + 1` bytes and reject any
+delta byte greater than `31` or any decompressed length other than `N * N * 3`.
+
+#### 8.4.2 Equal-Span Cube and Two's-Complement Integer Bilinear Interpolation
+
+All arithmetic in Sections 8.4.2 and 8.4.3 is exact two's-complement integer
+arithmetic (`i64` for `fx` and `fy`, `i32` for channel interpolation and
+feedback), where `/` denotes integer truncating division toward zero and `>>`
+denotes signed two's-complement arithmetic right shift (floor division by a
+power of two toward negative infinity).
 
 For any `bits_per_pixel` in `1..=24`, let `target = 1 << bits_per_pixel` and
 let `s` be the smallest positive integer with `s^3 >= target`. Set `(r, g, b)
@@ -1821,8 +1890,14 @@ if `g > 1` and `r * (g - 1) * b >= target`, decrement `g`. This yields unique
 equal-within-one channel widths (e.g., `41×40×40` at 16 bpp, `64×64×64` at 18
 bpp, `102×102×101` at 20 bpp) with zero colour bias against `0` or `255`.
 
-For groove pixel `i` at integer raster coordinates `(x, y)` on a `width × height`
-canvas:
+For 0-based groove pixel index `i` at integer raster coordinates `(x, y)` on a
+`width × height` canvas, define `is_gap(i)` as `false` when
+`gap_switch_offsets` is empty, and otherwise:
+
+    byte_offset = (i * bits_per_pixel) / 8
+    is_gap(i)   = ((count of offset in gap_switch_offsets with offset <= byte_offset) % 2) == 1
+
+Then compute `bg`:
 
     if N == 1:
         bg = cells[0]
@@ -1841,8 +1916,10 @@ canvas:
 
 #### 8.4.3 Causal Blue-Noise Coding
 
-Initialize `err = [0, 0, 0]` before pixel 0. For each pixel `i` carrying
-MSB-first `bits_per_pixel`-bit word `w`:
+Initialize signed integer `err = [0, 0, 0]` before pixel `0`. For each pixel `i`
+carrying MSB-first `bits_per_pixel`-bit word `w` (noting that
+`(err[ch] * feedback_q8) >> 8` is an arithmetic right shift that floors toward
+`-\infty` when `err[ch] < 0`, not truncating division `/ 256`):
 
     target[ch] = clamp(bg[ch] - ((err[ch] * feedback_q8) >> 8), 0, 255)
     lo[ch]     = clamp(target[ch] - span[ch] / 2, 0, 256 - span[ch])
@@ -1921,7 +1998,8 @@ Each descriptor begins:
     +------------------+------+
 
 For container code 255 the extension name follows the container code
-immediately, before the flags byte, as a u16be byte length and non-empty UTF-8.
+immediately, before the flags byte, as a u16be byte length and non-empty UTF-8
+excluding control characters.
 
 Container codes:
 
@@ -1937,14 +2015,15 @@ Code 0 was RAW in draft-02 and draft-03. It is retired: an encoder MUST NOT
 write container code 0. A decoder MUST reject container code 0, and MUST reject
 any code other than those above.
 
-The extension name `GAP` selects the program-silence container of Section 11.
+The extension name `GAP` (matched ASCII case-insensitively) selects the
+program-silence container of Section 11.
 
 Descriptor flags, and the fields each one introduces, in this fixed order:
 
     +------+---------------------------------------------------------------+
     | Bit  | Field                                                         |
     +------+---------------------------------------------------------------+
-    | 0x01 | codec wire string                                             |
+    | 0x01 | codec wire string (u16be length + non-empty UTF-8, no ctl)    |
     | 0x02 | sample rate u32be                                             |
     | 0x04 | channels u8                                                   |
     | 0x08 | block samples u32be, output offset samples u32be,             |
@@ -1952,14 +2031,25 @@ Descriptor flags, and the fields each one introduces, in this fixed order:
     | 0x10 | codec metadata: u32be byte length then that many bytes        |
     +------+---------------------------------------------------------------+
 
-Sample rate and channel count, when present, MUST be greater than zero. The
-codec-metadata blob MUST be at most 65536 bytes, MUST be valid UTF-8, and MUST
-parse as JSON. When it parses as a JSON object it MUST NOT carry any of the
-three output-geometry field names, which have dedicated descriptor fields. A decoder
-MUST reject a descriptor carrying any flag bit outside the table above.
+Encoders write `sample_rate > 0` and `channels > 0` whenever those flags are
+set (decoders enforce `> 0` unconditionally on `GAP` descriptors and through
+codec-specific validators on `ECDC`). When flag `0x08` is set, all three
+output-geometry fields are present together and MUST satisfy
+`block_samples > 0`, `output_samples > 0`, and
+`output_offset_samples + output_samples <= block_samples` without `u32`
+overflow.
 
-The three output-geometry fields are signalled together by a single bit, so
-either all three are present or none is.
+When flag `0x10` is set, the codec-metadata blob MUST be at most 65,536 bytes,
+MUST be valid UTF-8, and MUST parse as JSON. When it parses as a JSON object it
+MUST NOT carry any of the three snake_case keys `"block_samples"`,
+`"output_offset_samples"`, or `"output_samples"`, which use flag `0x08`
+instead.
+
+When `container` is `"GAP"` (ASCII case-insensitive), flags `0x01` (`codec`
+equal to `"GAP"`, ASCII case-insensitive), `0x02` (`sample_rate > 0`), and
+`0x04` (`channels > 0`) MUST be set, and flags `0x08` and `0x10` MUST be clear.
+
+A decoder MUST reject a descriptor carrying any flag bit outside `0x01..=0x10`.
 
 ### 9.4 Payload Entries
 
@@ -1992,12 +2082,14 @@ Each track contains:
     +------------------------+--------------------------------------------------+
     | Field                  | Type                                             |
     +------------------------+--------------------------------------------------+
-    | title                  | u16be length plus non-empty UTF-8                |
+    | title                  | u16be length plus non-empty UTF-8 (no control    |
+    |                        | characters, not whitespace-only)                 |
     | first revolution index | optional canonical varuint when flag 0x04 is set |
     | revolution count       | optional canonical varuint when flag 0x04 is set |
     +------------------------+--------------------------------------------------+
 
-When range mappings are omitted, track i covers exactly payload entry i.
+When range mappings are omitted, track i covers payload entry i (`track_count`
+MUST then not exceed `entry_count`).
 
 When range mappings are present:
 
@@ -2005,6 +2097,9 @@ When range mappings are present:
   the track
 * revolution count MUST be greater than zero
 * the complete range MUST lie within the payload-entry table
+* tracks MUST appear in non-decreasing timeline order, with each track's
+  `first_revolution_index` at least the previous track's
+  `first_revolution_index + revolution_count`
 * track numbers are derived as array position plus one.
 
 A track range identifies program layout. An authoring profile defines track
@@ -2042,11 +2137,11 @@ A track gap has the following public semantics:
   chunks
 * declarations MUST be ordered by strictly increasing first revolution index
 * all track and gap ranges MUST be disjoint
-* every payload entry MUST be covered exactly once by either a track range or a
-  track-gap range.
+* every playable payload entry (`ECDC`, `MOSSNANO`, and `GAP`) MUST be covered
+  once by either a track range or a track-gap range, and encoders cover every
+  declared payload entry.
 
-An absent track-gap flag declares zero track gaps. Every payload entry MUST
-have an explicit track or track-gap classification.
+An absent track-gap flag declares zero track gaps.
 
 A track gap carries whatever its payload descriptor declares. Section 11
 defines GAP1, the registered container for intentional silence, which is the
@@ -2054,123 +2149,76 @@ common case.
 
 ### 9.7 Chunk Layout
 
-Every chunk contains a fixed 64-byte signature slot, whether or not the chunk
-is signed.
+Transport chunks carry compact length and CRC-32 framing. Chunk index and chunk
+count are derived from sequential parse order rather than stored per chunk, and
+chunks carry no per-chunk signature slot (release authenticity is provided by
+BRD1 segments 16, 29, and 31).
 
 Unencrypted chunk:
 
-    +--------+------+------------------------------+
-    | Offset | Size | Meaning                      |
-    +--------+------+------------------------------+
-    | 0      | 2    | chunk index, u16be           |
-    | 2      | 2    | total chunk count, u16be     |
-    | 4      | 1    | payload descriptor index     |
-    | 5      | 4    | stored payload length, u32be |
-    | 9      | 4    | CRC-32 of stored payload     |
-    | 13     | 64   | signature slot               |
-    | 77     | N    | stored payload               |
-    +--------+------+------------------------------+
+    +----------+--------------------+------------------------------+
+    | Field    | Type               | Meaning                      |
+    +----------+--------------------+------------------------------+
+    | length   | canonical varuint  | stored payload length (> 0)  |
+    | crc32    | u32be              | CRC-32 of stored payload     |
+    | payload  | length bytes       | stored payload               |
+    +----------+--------------------+------------------------------+
 
-Encrypted chunk:
+Encrypted chunk (when metadata flag `0x01` is set):
 
-    +--------+------+-----------------------------------------+
-    | Offset | Size | Meaning                                 |
-    +--------+------+-----------------------------------------+
-    | 0      | 77   | fields above through signature          |
-    | 77     | 12   | ChaCha20-Poly1305 nonce                 |
-    | 89     | N    | ciphertext including authentication tag |
-    +--------+------+-----------------------------------------+
-
-Signature semantics:
-
-* 64 zero bytes mean unsigned
-* any non-zero signature means signed under an external chunk-signing profile
-* parsers MUST retain the exact signature bytes
-* base structural validation operates without a key resolver
-* a verifier with a selected profile SHOULD verify non-zero signatures
-* failure of a required external signature policy is an authorization failure
-  rather than a CRC or framing failure.
+    +------------+-------------------+-----------------------------------------+
+    | Field      | Type              | Meaning                                 |
+    +------------+-------------------+-----------------------------------------+
+    | length     | canonical varuint | ciphertext byte length (> 0, incl. tag) |
+    | crc32      | u32be             | CRC-32 of ciphertext (excl. nonce)      |
+    | nonce      | 12 bytes          | ChaCha20-Poly1305 nonce                 |
+    | ciphertext | length bytes      | ciphertext including 16-byte AEAD tag   |
+    +------------+-------------------+-----------------------------------------+
 
 ### 9.8 Chunk CRC-32
 
-CRC-32 covers the stored payload bytes exactly as carried. For encrypted chunks
-it therefore covers ciphertext including its authentication tag.
+CRC-32 covers the `length` bytes of `payload` (for unencrypted chunks) or
+`ciphertext` including its 16-byte authentication tag (for encrypted chunks,
+excluding the 12-byte `nonce`).
 
 ### 9.9 Chunk Rules
 
-* chunk count MUST be greater than zero
-* indexes MUST be contiguous from zero
-* every chunk MUST declare the same chunk count
-* parsed chunk count MUST equal the declared count
-* descriptor indexes MUST exist
-* each CRC-32 MUST match
-* the stream MUST NOT contain trailing bytes after the last chunk
-* unencrypted chunks MUST lie wholly inside one declared payload entry
-* an unencrypted chunk descriptor index MUST match that entry
+* at least one chunk MUST be present (canonical encoders emit at most 65,535
+  chunks)
+* every chunk `length` MUST be greater than zero and encoded as a canonical
+  varuint
+* each chunk CRC-32 MUST match
+* chunks MUST consume the BRS1 stream to its exact end with no trailing bytes
+* for unencrypted streams, the sum of chunk payload lengths MUST equal the sum
+  of declared payload-entry lengths, and every chunk MUST lie wholly inside one
+  declared payload entry
 * track and track-gap tables MUST define all program boundaries.
 
-Canonical encoders SHOULD split at payload-entry boundaries and SHOULD use
-codec-frame boundaries where a codec-aware planner exists.
+Canonical encoders split at payload-entry boundaries or codec-frame boundaries
+within a single payload entry.
 
-### 9.10 Signature Preimages
+### 9.10 Encryption
 
-For a signed unencrypted chunk:
-
-    ASCII "bitneedle.record-stream.chunk.v1"
-    u32be metadata length
-    exact compact metadata bytes
-    u16be chunk index
-    u16be chunk count
-    u8 descriptor index
-    u32be payload length
-    u32be CRC-32
-    exact stored payload bytes
-
-For a signed encrypted chunk:
-
-    ASCII "bitneedle.record-stream.chunk.v1.nonce"
-    u32be metadata length
-    exact compact metadata bytes
-    u16be chunk index
-    u16be chunk count
-    u8 descriptor index
-    u32be nonce length
-    nonce bytes
-    u32be payload length
-    u32be CRC-32
-    ciphertext bytes
-
-The cryptographic algorithm used to produce the fixed 64-byte signature is
-defined by the applicable chunk-signing profile.
-
-### 9.11 Encryption
-
-Metadata flag 0x01 declares ChaCha20-Poly1305 chunk encryption with:
+Metadata flag `0x01` declares ChaCha20-Poly1305 chunk encryption with:
 
     key length   = 32 bytes
     nonce length = 12 bytes
     tag length   = 16 bytes
 
-Associated data is:
+Associated data (AAD) for every chunk in the stream is:
 
     ASCII "bitneedle.record-stream.chunk-encryption.v1"
     u32be metadata length
     exact compact metadata bytes
-    u16be chunk index
-    u16be chunk count
-    u8 descriptor index
-    u32be nonce length
-    nonce bytes
 
 Key distribution is outside this document.
 
-### 9.12 Reconstruction
+### 9.11 Reconstruction
 
-For an unencrypted stream, concatenate stored chunk payloads in chunk-index
-order.
+For an unencrypted stream, concatenate stored chunk payloads in parse order.
 
-For an encrypted stream, authenticate and decrypt every chunk, then concatenate
-plaintext in chunk-index order.
+For an encrypted stream, authenticate and decrypt every chunk in parse order,
+then concatenate the resulting plaintexts.
 
 The resulting byte sequence is partitioned into entries by the cumulative entry
 lengths declared in compact metadata.
@@ -2216,9 +2264,10 @@ rendered groove region, classified as a track gap rather than a track: it
 carries no title and no track number, and a track range MUST NOT cover it.
 
 A payload descriptor selects GAP1 with container code 255 and the extension
-name `GAP`, matched case-insensitively. The descriptor supplies the sample rate
-and channel count. The payload itself is authoritative for its sample count,
-its total byte length, and its filler seed.
+name `GAP`, matched ASCII case-insensitively, together with `codec` (`0x01`) set
+to `GAP`, `sample_rate > 0` (`0x02`), `channels > 0` (`0x04`), and flags `0x08`
+and `0x10` clear (Section 9.3). The payload itself is authoritative for its
+sample count, its total byte length, and its filler seed.
 
 ### 11.2 Payload Layout
 
@@ -2227,35 +2276,28 @@ its total byte length, and its filler seed.
     +--------+------+-------+-------------------------------------------+
     | 0      | 4    | bytes | ASCII GAP1                                |
     | 4      | 1    | u8    | version, value 1                          |
-    | 5      | 1    | u8    | flags                                     |
+    | 5      | 1    | u8    | flags, value zero                         |
     | 6      | 2    | bytes | reserved, zero                            |
     | 8      | 8    | u64be | sample count per channel, greater than 0  |
     | 16     | 8    | u64be | total payload byte length, header plus    |
-    |        |      |       | filler                                    |
+    |        |      |       | filler (>= 28)                            |
     | 24     | 4    | u32be | deterministic filler seed                 |
     | 28     | N    | bytes | filler                                    |
     +--------+------+-------+-------------------------------------------+
 
 The header is 28 bytes. The declared payload byte length MUST equal the entry
-length. The sample count MUST be greater than zero and at most 691,200,000,
-being one hour per channel at 192 kHz.
+length. Encoders bound `sample_count` to `1 ..= 691,200,000` (one hour per
+channel at 192 kHz); decoders MUST reject `sample_count == 0`.
 
-Registered flags:
-
-    +------+--------------+
-    | Bit  | Name         |
-    +------+--------------+
-    | 0x01 | patternized  |
-    +------+--------------+
-
-A decoder MUST reject a GAP payload carrying any other flag bit, or a non-zero
-reserved byte.
+In version 1, `flags` and both reserved bytes MUST equal zero (historical flag
+`0x01`, `patternized`, was retired with groove patternisation and MUST be
+rejected).
 
 ### 11.3 Filler
 
 The filler exists so a gap occupies real carrier bytes, and therefore real
-groove pixels, producing a visible quiet band that round-trips exactly through
-the PNG.
+groove pixels, producing a visible quiet band that round-trips through the
+raster.
 
 The filler is the deterministic quiet-tone keystream of the declared seed:
 
@@ -2274,27 +2316,21 @@ The filler is the deterministic quiet-tone keystream of the declared seed:
         delta = (next() mod span) - 6
         byte  = clamp(128 + delta, 0, 255)
 
-A decoder MUST verify the filler byte for byte against the declared seed when
-the patternized flag is clear.
-
-When the patternized flag is set, the filler is a post-toning reordering of
-that keystream and therefore differs from it. Such an entry is trusted exactly
-as every other chunk payload is, by the enclosing chunk CRC-32, and a decoder
-MUST skip the keystream comparison. The seed is retained as construction
-provenance in that case.
+A decoder MUST verify the filler byte for byte against the declared seed.
 
 ### 11.4 Rendered Width
 
 A gap of one revolution's playback duration occupies one turn of groove. The
-revolution clock is a property of the profile:
+nominal revolution clock is a property of the profile:
 
-    +----------+---------------------------+
-    | Profile  | Seconds per revolution    |
-    +----------+---------------------------+
-    | single45 | 4/3                       |
-    | ten      | 4/3                       |
-    | lp       | 9/5                       |
-    +----------+---------------------------+
+    +-----------------+---------------------------+
+    | Profile         | Seconds per revolution    |
+    +-----------------+---------------------------+
+    | single45        | 4/3                       |
+    | single45vintage | 4/3                       |
+    | ten             | 4/3                       |
+    | lp              | 9/5                       |
+    +-----------------+---------------------------+
 
 A 10 in is cut at 45 RPM, so it shares the 7 in revolution clock.
 
@@ -2376,31 +2412,33 @@ The preimage is:
         u64be fire
         u64be wave_one_cycles, wave_two_cycles, wave_balance,
               dither_frequency, aura_width, fire_cycles
-    tone clock map (17), when payload encoding is toned-v2:
-        u8    17
-        u32be byte length of encoded segment 32
-        raw   encoded segment 32 bytes
-    tone field map (18), when payload encoding is toned-v3:
+    tone field map (18), when a tone field is present (`toned-v3`):
         u8    18
-        u32be byte length of encoded segment 42
-        raw   encoded segment 42 bytes
+        u32be byte length of re-encoded segment 42
+        raw   segment 42 bytes encoded by the reference encoder (Brotli
+              quality 6, window 20 when raw_8bit_cells is false)
 
-The byte 0x01 after the descriptor version is a constant.
+Tag 17 (historical `tone_clock_map`) is retired and never emitted. The byte
+`0x01` after the descriptor version indicates a checksum-protected BRD1
+descriptor.
 
-An Archimedean descriptor does not append tag 16, and a non-clock descriptor
-does not append tag 17, so every identity taken over an earlier descriptor is
-byte-identical to what it was before those features existed.
+An Archimedean descriptor omits tag 16, and a non-field descriptor omits tag
+18, keeping identities over earlier descriptors byte-identical.
 
-The three deferred segments and the three signature segments are excluded from
-this preimage: 26 through 28 because they arrive later, and 16, 29, and 31
-because a signature cannot cover itself.
+In `signed-identity.v1`, the three deferred segments (`26` through `28`), the
+three signature segments (`16`, `29`, `31`), prefix `cut_inner_radius` and
+`lead_out_b_value`, and additive segments `33` through `41` sit outside this
+preimage, while segment `21` (`bsc_pointer`, tag `11`) and segment `23`
+(`cache_encryption`, tag `15`) are included.
 
     descriptor_commitment = SHA-256(descriptor identity)
 
 ### 12.2 Release Commitment
 
-One ECDC payload entry is exactly one revolution, so a revolution index equals
-its payload-entry index.
+Each `ECDC` payload entry represents one revolution on the programme timeline,
+identified by its zero-based payload-entry index `revolution_index` (non-`ECDC`
+entries such as `GAP1` are skipped when building `revolution_commitments` in
+the reference implementation, while remaining bound through `SHA-256(BRS1 bytes)`):
 
     revolution commitment =
         SHA-256( ASCII "BITNEEDLE-REVOLUTION-V1"
@@ -2474,24 +2512,23 @@ across every signature, and one signature per key.
 ### 12.5 Cache Identity
 
 The cache identity is a second preimage over the same descriptor, used as the
-HKDF salt of Section 7.10. It covers a wider set of fields than the signature
-does, excluding only the signature segments and the cache-encryption segment
-itself, and it uses its own domain string:
+HKDF salt of Section 7.10. It covers the same descriptor fields as
+`signed-identity.v1` except the cache-encryption segment itself (because the
+derived cache key cannot depend on segment 23), and uses its own domain string:
 
     ASCII "bitneedle.record-descriptor.cache-identity.v1"
 
-Its field order matches Section 12.1 through tag 10, the created-at field.
-From there the tags differ: the BSC1 pointer carries tag 12, the tone-span
-block tag 13, the copyright year tag 14, and the copyright holder tag 15. Tag
-11 is unused, and the cache-encryption segment is excluded, because the key is
-derived from this preimage and therefore cannot be an input to it. The spiral
-family carries tag 16 as it does in Section 12.1.
+Its field order matches Section 12.1 through tag 10 (`created-at`). From there
+tag 11 is unused, the BSC1 pointer carries tag 12, the tone-span block carries
+tag 13, the copyright year carries tag 14, and the copyright holder carries tag
+15. Tag 16 (`spiral family`, when non-Archimedean) and tag 18 (`tone field map`,
+when present) follow in the exact encoding of Section 12.1.
 
     cache_identity_hash = SHA-256(cache identity)
 
-Editing a display field the release signature ignores will therefore still
-break an existing cache binding, which is the intent: a cache entry belongs to
-one exact descriptor.
+Any change to the covered metadata, geometry, sidecar pointer, or tone field
+changes `cache_identity_hash`, binding each local cache entry to one exact
+descriptor.
 
 ### 12.6 What a Verifier Decides
 
@@ -2558,28 +2595,33 @@ with these radii derived from the profile geometry of Section 5.1:
     label_outer     = max(label_radius - 3, label_inner + 1)
     lead_in_outer   = max(outer_radius - 1, payload_outer_radius + 1)
 
-A pixel is in the label region when the label flag is set and
-`label_inner < distance < label_outer`.
+A pixel is in the label region when the label flag (`0x01`) is set and
+`label_inner < distance < label_outer` (note that `label_inner` uses
+`spindle_hole_radius + 3` on all four profiles).
 
 A pixel is in the intergroove pair region when the intergroove flag (`0x02`) is
-set, the pixel lies outside the traced spirals (neither payload, lead-in,
-silent groove, nor trailer), and `label_outer < distance < lead_in_outer`
-(covering the land between payload turns and the bare clearance above the label).
+set, the pixel is unmarked in the full payload spiral mask of Section 6.1.1
+(traced down to `programme_inner_radius` at the record's `b_value`, spiral
+family, handedness, and lead-out revision), is not in the protected set of
+Section 13.3.3, and satisfies `label_outer < distance < lead_in_outer`.
 
 Groove carrier regions (`0x08` leadIn, `0x10` silentGroove, `0x20` trailer)
 address the unused traced groove pixels of those respective bands directly
 rather than pixel pairs.
 
-Because the spiral mask depends on both the geometry family (segment 30) and
-groove handedness (segment 34), a sidecar decoder MUST build the mask with the
-declared family and handedness.
+Because the spiral mask and lead-out traces depend on the geometry family
+(segment 30), groove handedness (segment 34, except for the header spiral which
+is always anticlockwise), and lead-out revision (segment 35), a sidecar decoder
+MUST build the carrier plan with all three values.
 
 ### 13.3 Carrier Plan
 
 The carrier plan is the ordered list of runs a sidecar fills. It is a pure
-function of the record profile geometry, the b_value, the geometry family, the
-carrier flags, the pointer seed, and the BRD1 descriptor length. An encoder
-MUST derive it from those alone, so a decoder reconstructs the same plan.
+function of the record profile geometry, `b_value`, `cut_inner_radius`,
+geometry family, handedness, lead-out geometry revision, BRS1
+`stream_byte_length`, payload encoding (and tone map/field pixel count),
+carrier flags, pointer seed, and BRD1 descriptor byte length. An encoder MUST
+derive it from those alone, so a decoder reconstructs the exact same plan.
 
 #### 13.3.1 Fill Order
 
@@ -2663,8 +2705,30 @@ Mulberry32, seeded with the pointer's non-zero seed:
         j = mulberry32(state) mod (i + 1)
         swap pairs[i] and pairs[j]
 
-The shuffled order is the carrier order. Each pair carrier is collected and
-shuffled on its own, so the intergroove fills before the label.
+The shuffled order is the initial pair order. Each pair carrier (`intergroove`
+and `label`) is collected and shuffled independently, never merged into a single
+pool before shuffling, so `intergroove` fills completely before `label`.
+
+#### 13.3.4 Live-Groove Boundary Protection and Run Deduplication
+
+After the selected runs (`leadIn`, `silentGroove`, `trailer`, `intergroove`,
+`label`) have been collected and each pair carrier shuffled, both encoder and
+decoder MUST execute a final disjointness pass:
+
+1. Compute the live BRS1 programme pixel count `C` from `stream_byte_length`
+   and the active payload encoding (`ceil(L / 3)` for `rgb`, cumulative span
+   pixels for `toned-v1`, or `ceil(L * 8 / bits_per_pixel)` for `toned-v3`),
+   and mark the first `C` pixels of the Section 6.1.1 payload spiral mask as
+   `claimed`.
+2. Walk the active runs in fill order:
+   * For a groove run, drop any pixel already in `claimed`, and mark each kept
+     pixel in `claimed`.
+   * For a pair run, drop any pair `(a, b)` where `a` or `b` is already in
+     `claimed`, and mark both `a` and `b` in `claimed` for each kept pair.
+
+This guarantees that rounded boundary pixels shared between the final programme
+turn and `silentGroove` (or between adjacent groove bands) are never overwritten
+by a sidecar and never assigned to two runs.
 
 ### 13.4 Pair-Sign Scheme
 
@@ -2729,9 +2793,10 @@ The item header is 16 bytes, followed by the name, the MIME type, and the
 stored data in that order. The reserved byte and item flags MUST be zero in
 version 1.
 
-The raw byte length is the decoded length of the stored data. The value
-0xFFFFFFFF means that the raw length is unstated, which a decoder reports as
-absent rather than as a length.
+The raw byte length is the decoded length of the stored data. When `codec` is
+`0` (`raw`), `raw_byte_length` MUST equal `stored_byte_length`. For compressed
+or image codecs, `0xFFFFFFFF` means that the raw length is unstated, which a
+decoder reports as absent rather than as a length.
 
 Item types:
 
@@ -2748,20 +2813,24 @@ Codes 4 through 31 are reserved. Higher values are private extensions.
 
 Codecs:
 
-    +------+-----------+
-    | Code | Codec     |
-    +------+-----------+
-    | 0    | raw       |
-    | 1    | Brotli    |
-    | 2    | Zstandard |
-    | 3    | AVIF      |
-    +------+-----------+
+    +------+------------------------+
+    | Code | Codec                  |
+    +------+------------------------+
+    | 0    | raw                    |
+    | 1    | Brotli                 |
+    | 2    | Zstandard (reserved)   |
+    | 3    | AVIF                   |
+    +------+------------------------+
 
-Codes 4 through 31 are reserved. Higher values are private extensions.
+Codes 4 through 31 are reserved. Higher values are private extensions. Note
+that codec code 2 (`Zstandard`) is reserved in container validation and not
+extracted by reference decoders; interoperable compressed text and JSON items
+SHOULD use code 1 (`Brotli`) or code 0 (`raw`).
 
-An image item MUST use the AVIF codec, and an item of any other type MUST NOT
-use the AVIF codec. A UTF-8 text item MUST decode to valid UTF-8, and a JSON item
-MUST decode to valid JSON.
+An image item MUST use the AVIF codec (with an ISO-BMFF `ftyp` brand `avif` or
+`avis`, and an empty or `image/avif` MIME string), and an item of any other
+type MUST NOT use the AVIF codec. A UTF-8 text item MUST decode to valid UTF-8,
+and a JSON item MUST decode to valid JSON.
 
 BSC1 can carry JSON as an item payload. BSC1 uses binary structural metadata.
 
@@ -2828,10 +2897,11 @@ A sidecar-capable decoder:
 9. exposes supported items.
 
 A decoder MAY attempt recovery on a record carrying no segment-21 pointer, by
-assuming scheme 1, the default carrier set, and the default seed, then reading
-a 12-byte prefix to obtain the magic and the total length. Such a recovery has
-no digest to verify against, so a decoder SHOULD treat the result as
-unauthenticated.
+assuming scheme `1` (`pairsign-safe-luma-v2`), default carrier flags `0x03`
+(`label | intergroove`), and default shuffle seed `0x4B504752` (ASCII `"KPGR"`),
+then reading a 12-byte prefix to obtain the `BSC1` magic and total byte length.
+Such a recovery has no digest to verify against, so a decoder SHOULD treat the
+result as unauthenticated.
 
 ## 14. BPK1 Bitneedle Package
 
@@ -2965,39 +3035,41 @@ A conforming decoder performs:
 
 1. Decode exact RGBA.
 2. Select a record profile, or infer one per Section 15.1.
-3. Trace the header spiral.
-4. Recover the 29-byte BRD1 prefix.
-5. Parse the descriptor version, length, b_value, cut inner radius, and
-   lead-out b_value.
-6. Trace the trailer spiral.
-7. Recover the complete BRD1 stream.
-8. Verify BRD1 framing, segment count, and CRC-32, skipping unknown segments.
-9. Read record profile, payload encoding, BRS1 length, and geometry family.
-10. Verify the deferred-group and signature-set rules of Sections 7.7 and 7.9.
-11. Trace the main payload spiral using b_value and the declared family. Where
-    the cut inner radius is non-zero, the payload occupies only the band above
-    it and the lead-out of Section 6.5 continues the groove below it.
-12. Recover exactly the declared number of BRS1 bytes using the selected
-    payload encoding.
-13. Reject the record if the traced payload capacity cannot supply that
-    length.
-14. Verify BRS1 magic and metadata length.
-15. Decode compact binary metadata.
-16. Parse all chunks.
-17. Verify indexes, counts, descriptor indexes, CRC-32 values, and framing.
-18. Classify each signature slot as unsigned or signed.
-19. Verify signed chunks when an external profile and trusted key are supplied.
-20. Decrypt chunks when metadata declares encryption and a key is supplied.
-21. Concatenate plaintext bytes.
-22. Resolve entry offsets from cumulative declared lengths.
-23. Resolve track ranges.
-24. Resolve explicit track-gap ranges when present.
-25. Validate every GAP1 payload per Section 11.
-26. Verify that every payload entry is covered exactly once and that ranges
-    stay disjoint.
-27. Expose tracks while retaining gaps as program-timeline regions between
+3. Trace the header spiral anticlockwise (`clockwise = false`) per Section 6.4.
+4. Recover the 29-byte BRD1 prefix via 2-2-2 RGB-LSB decoding (Section 7.1).
+5. Parse the descriptor magic, total length, `b_value`, and `cut_inner_radius`.
+6. If the total descriptor length fits in the header spiral, decode the full
+   BRD1 bytes from the header spiral alone; otherwise decode the header spiral
+   to octet capacity, read leading segments `35` (lead-out revision), `34`
+   (handedness), and `30` (spiral family) from that partial stream, trace the
+   trailer carrier (run-out plus locked groove, Sections 6.5 and 6.6), and
+   append the remaining BRD1 octets.
+7. Verify BRD1 version (`4` or `5`), framing, segment count, and CRC-32,
+   skipping unknown segments other than segment 35.
+8. Read record profile, payload encoding, BRS1 length, handedness, lead-out
+   revision, and geometry family.
+9. Verify the deferred-group and signature-set rules of Sections 7.7 and 7.9.
+10. Trace the main payload spiral using `b_value`, handedness, lead-out
+    revision, and the declared family per Section 6.1.1 (stopping at the first
+    `alpha == 0` pixel if present).
+11. Recover the declared number of BRS1 bytes from the leading carrier pixels
+    using the selected payload encoding (`rgb`, `toned-v1`, or `toned-v3`),
+    rejecting the record if traced carrier capacity is insufficient.
+12. Verify BRS1 magic and metadata length.
+13. Decode and validate compact binary metadata.
+14. Parse all compact chunks to the exact end of BRS1 and verify each chunk
+    CRC-32 and non-zero length.
+15. Decrypt chunks when metadata flag `0x01` is set and a key is supplied; for
+    unencrypted streams verify that total chunk bytes match total entry bytes
+    and no chunk crosses a payload-entry boundary.
+16. Concatenate plaintext bytes and partition entries by cumulative declared
+    lengths.
+17. Resolve track ranges and explicit track-gap ranges, verifying disjoint
+    coverage of playable entries.
+18. Validate every unencrypted `GAP1` payload per Section 11.
+19. Expose tracks while retaining gaps as program-timeline regions between
     tracks.
-28. Optionally recover and validate BSC1.
+20. Optionally recover and validate BSC1 per Section 13.8.
 
 ### 15.1 Profile Inference
 
@@ -3029,7 +3101,6 @@ Registered extension points include:
 * additional BRS1 metadata flags and descriptor flags
 * container codes and descriptor fields
 * GAP1 versions and flags
-* chunk-signing profiles
 * encryption profiles
 * release-commitment versions and signature algorithm registries
 * BSC1 carrier schemes, carrier regions, item types, codecs, and reserved item
@@ -3086,8 +3157,8 @@ Implementations SHOULD:
 * cap decompressor output
 * sandbox codec parsing
 * verify every CRC-32
-* distinguish structural validity from signature authorization
-* require an explicit trust policy for non-zero signatures
+* distinguish structural validity from release signature authorization
+* require an explicit trust policy for release, deferred, and sidecar signatures
 * reject overlapping or out-of-range derived data
 * verify BSC1 hashes before exposing items
 * treat a sidecar recovered without a pointer digest as unauthenticated
@@ -3123,33 +3194,40 @@ This document requests zero IANA actions.
 ### A.1 BRD1 Summary, Archimedean
 
     BRD1
-    version: 2
+    version: 4
     b_value: binary64
-    segments:
+    cut_inner_radius: u16be
+    lead_out_b_value: binary64
+    segments (canonical order):
       1  descriptor CRC-32
       2  exact BRS1 length
       4  single45
-      7  rgb or toned-v1
+      7  toned-v3 (or rgb / toned-v1)
+      35 lead-out geometry revision 4 (+ optional 3-byte RGB trailer tone)
       5  title (optional)
       6  artist (optional)
       16 signed-release reference (optional)
-      21 BSC1 pointer (optional)
+      21 BSC1 pointer, 48 bytes (optional)
+      42 tone field map (with toned-v3; or 22 with toned-v1)
 
 ### A.2 BRD1 Summary, Vari-Pitch
 
     BRD1
-    version: 3
+    version: 5
     b_value: binary64
-    segments:
+    cut_inner_radius: u16be
+    lead_out_b_value: binary64
+    segments (canonical order):
       1  descriptor CRC-32
       2  exact BRS1 length
       4  ten
-      7  toned-v1
-      22 toned carrier map
+      7  toned-v3
+      35 lead-out geometry revision 4
       30 spiral geometry, 90 bytes:
            family 1, depth, seed, definition, sheen,
            placement, fire, six tuning constants
       16 signed-release reference (optional)
+      42 tone field map
       31 additional signatures (optional)
 
 ### A.3 One-Track BRS1
@@ -3165,9 +3243,8 @@ This document requests zero IANA actions.
         1: "Main Mix" -> entry 0
 
     chunks:
-      0 .. N-1, contiguous
-      each CRC-protected
-      each signature slot either all-zero or externally signed
+      0 .. N-1 in sequential stream order
+      each framed as: varuint length (> 0) || u32be CRC-32 || payload bytes
 
 ### A.4 Two-Track BRS1 With a Gap
 
@@ -3176,7 +3253,7 @@ This document requests zero IANA actions.
       flags = 0x02 | 0x04 | 0x08
       descriptors:
         0: ECDC
-        1: extension "GAP"
+        1: extension "GAP" (codec = "GAP", sample_rate, channels)
       entries:
         0: 301809 bytes, descriptor 0
         1:   9216 bytes, descriptor 1
@@ -3243,15 +3320,16 @@ machine consumption. Canonical BRS1 wire metadata remains binary.
 These item names are reserved. An implementation that writes one MUST use the
 stated type, codec, and MIME type.
 
-    +--------------------------------+--------+-------+-----------------------------------------------+
-    | Name                           | Type   | Codec | MIME                                          |
-    +--------------------------------+--------+-------+-----------------------------------------------+
-    | attestation                    | JSON   | raw   | application/json, RECOMMENDED                 |
-    | bitneedle-display-header.bin   | opaque | raw   | application/vnd.bitneedle.display-header      |
-    | bitneedle-package-metadata.json| JSON   | raw   | application/vnd.bitneedle.package-metadata+json|
-    | album-cover.avif               | image  | AVIF  | image/avif                                    |
-    | bitneedle-pattern-map          | opaque | raw   | application/vnd.bitneedle.pattern-map         |
-    +--------------------------------+--------+-------+-----------------------------------------------+
+    +-----------------------------------+--------+-------+------------------------------------------------+
+    | Name                              | Type   | Codec | MIME                                           |
+    +-----------------------------------+--------+-------+------------------------------------------------+
+    | attestation                       | JSON   | raw   | application/json, RECOMMENDED                  |
+    | bitneedle-display-header.bin      | opaque | raw   | application/vnd.bitneedle.display-header       |
+    | bitneedle-package-metadata.json   | JSON   | raw   | application/vnd.bitneedle.package-metadata+json|
+    | album-cover.avif                  | image  | AVIF  | image/avif                                     |
+    | bitneedle-label-thumbnail-v1.json | JSON   | raw   | application/json                               |
+    | bitneedle-pattern-map (retired)   | opaque | raw   | application/vnd.bitneedle.pattern-map          |
+    +-----------------------------------+--------+-------+------------------------------------------------+
 
 Section 13.7 defines `attestation`. A reader identifies it by name and item
 type rather than by MIME type.
@@ -3272,26 +3350,27 @@ that ignores it still recovers the whole record.
     | 8      | 4    | u32be | CRC-32 over bytes 16 through 127            |
     | 12     | 4    | u32be | CRC-32 over the whole header, this field    |
     |        |      |       | treated as zero                             |
-    | 16     | 40   | ASCII | design label, space padded                  |
-    | 56     | 8    | ASCII | design class name, space padded             |
+    | 16     | 40   | ASCII | design label, NUL-padded (0x00)             |
+    | 56     | 8    | ASCII | design class name, NUL-padded (0x00)        |
     | 64     | 1    | u8    | posterize levels, 2 to 64                   |
     | 65     | 2    | u16be | saturation in permille, 0 to 2000           |
     | 67     | 2    | u16be | contrast in permille, 0 to 2000             |
-    | 69     | 2    | u16be | RGB grain opacity in permille               |
+    | 69     | 2    | u16be | RGB grain opacity in permille (0, or        |
+    |        |      |       | 400 to 1000 when flag 0x04 is set)          |
     | 71     | 1    | u8    | RGB grain blend index                       |
     | 72     | 2    | u16be | crop x, unit scaled to u16                  |
     | 74     | 2    | u16be | crop y, unit scaled to u16                  |
-    | 76     | 2    | u16be | crop zoom in permille                       |
+    | 76     | 2    | u16be | crop zoom in permille, 1000 to 6000         |
     | 78     | 1    | u8    | quantizer, 0 to 63, or 255 for absent       |
     | 79     | 1    | u8    | reserved, zero                              |
-    | 80     | 2    | u16be | inner size in pixels, or zero for absent    |
-    | 82     | 7    | ASCII | sleeve tone colour, `#rrggbb`               |
-    | 89     | 2    | u16be | sleeve sparkle opacity in permille          |
+    | 80     | 2    | u16be | inner size in pixels (1..=576), or 0 absent |
+    | 82     | 7    | ASCII | sleeve tone colour, uppercase `#RRGGBB`     |
+    | 89     | 2    | u16be | sleeve sparkle opacity in permille, 0..1000 |
     | 91     | 37   | bytes | reserved, zero                              |
     +--------+------+-------+---------------------------------------------+
 
 Registered flags are 0x01 cover shown, 0x02 cover effects, 0x04 cover RGB
 grain, 0x08 inner sleeve shown, and 0x10 cover embedded.
 
-A unit value is stored as `round(value * 65535)`. A permille value is stored as
-`round(value * 1000)`.
+A unit value is stored as `round_half_away(value * 65535)`. A permille value is
+stored as `round_half_away(value * 1000)`.

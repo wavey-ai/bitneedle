@@ -1,15 +1,15 @@
 {
-  "version": 4,
+  "version": 1,
   "checksumProtected": true,
   "bValueBits": 4597042792628952806,
-  "cutInnerRadius": 164,
+  "cutInnerRadius": 172,
   "silentGrooveBValueBits": 4599405781057128579,
   "spiralFamily": {
     "family": "archimedean"
   },
   "spiralClockwise": false,
   "recordProfile": "single45",
-  "streamByteLength": 265198,
+  "streamByteLength": 220000,
   "payloadEncoding": "toned-v3",
   "title": null,
   "artist": null,
@@ -23,7 +23,6 @@
   "copyrightHolder": null,
   "signedReleaseReference": null,
   "bscPointer": null,
-  "toneSpans": [],
   "toneField": {
     "gridSize": 1,
     "bitsPerPixel": 20,
@@ -39,7 +38,7 @@
   "isrcs": [],
   "upc": null,
   "deferredAttestation": null,
-  "leadOutGeometryRevision": 3,
+  "leadOutGeometryRevision": 4,
   "runOutTone": null,
   "silentGroove": null
 }

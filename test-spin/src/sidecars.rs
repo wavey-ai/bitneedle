@@ -30,10 +30,9 @@
 
 use anyhow::{Context, Result};
 use record_sidecar::{
-    SidecarDecodedItem, SidecarInspection, DISPLAY_HEADER_LENGTH, DISPLAY_HEADER_MAGIC,
-    DISPLAY_HEADER_NAME, DISPLAY_HEADER_VERSION, PACKAGE_COVER_ITEM_NAME,
-    PACKAGE_METADATA_ITEM_NAME, SIDECAR_ATTESTATION_ITEM_NAME, SIDECAR_CONTAINER_VERSION,
-    SIDECAR_MAGIC,
+    decode_package_display_header_bytes, SidecarDecodedItem, SidecarInspection,
+    DISPLAY_HEADER_NAME, PACKAGE_COVER_ITEM_NAME, PACKAGE_METADATA_ITEM_NAME,
+    SIDECAR_ATTESTATION_ITEM_NAME, SIDECAR_CONTAINER_VERSION, SIDECAR_MAGIC,
 };
 
 use crate::manifest::{ManifestRow, ManifestSection};
@@ -211,23 +210,23 @@ fn collect_checks(inspection: &SidecarInspection) -> Vec<SidecarCheck> {
     // The container itself. Everything below this line is only meaningful
     // if the frame it was read out of is the frame that was written.
     checks.push(if bytes.len() >= 4 && &bytes[..4] == SIDECAR_MAGIC {
-        SidecarCheck::pass("BSC1 container magic", "BSC1")
+        SidecarCheck::pass("WVS1 container magic", "WVS1")
     } else {
         SidecarCheck::fail(
-            "BSC1 container magic",
-            format!("expected BSC1, found {}", ascii_magic(bytes)),
+            "WVS1 container magic",
+            format!("expected WVS1, found {}", ascii_magic(bytes)),
         )
     });
 
     let validation = &inspection.decoded.validation;
     checks.push(if validation.version == SIDECAR_CONTAINER_VERSION {
         SidecarCheck::pass(
-            "BSC1 container version",
+            "WVS1 container version",
             format!("version {}", validation.version),
         )
     } else {
         SidecarCheck::fail(
-            "BSC1 container version",
+            "WVS1 container version",
             format!(
                 "version {} is not the supported {SIDECAR_CONTAINER_VERSION}",
                 validation.version
@@ -237,12 +236,12 @@ fn collect_checks(inspection: &SidecarInspection) -> Vec<SidecarCheck> {
 
     checks.push(if validation.total_length == bytes.len() {
         SidecarCheck::pass(
-            "BSC1 declared length",
+            "WVS1 declared length",
             format!("{} bytes, exactly the stream read back", bytes.len()),
         )
     } else {
         SidecarCheck::fail(
-            "BSC1 declared length",
+            "WVS1 declared length",
             format!(
                 "container declares {} bytes, {} were read",
                 validation.total_length,
@@ -254,12 +253,12 @@ fn collect_checks(inspection: &SidecarInspection) -> Vec<SidecarCheck> {
     checks.push(
         if validation.item_count == inspection.decoded.items.len() {
             SidecarCheck::pass(
-                "BSC1 item count",
+                "WVS1 item count",
                 format!("{} items, all framed", validation.item_count),
             )
         } else {
             SidecarCheck::fail(
-                "BSC1 item count",
+                "WVS1 item count",
                 format!(
                     "header declares {} items, {} decoded",
                     validation.item_count,
@@ -272,12 +271,12 @@ fn collect_checks(inspection: &SidecarInspection) -> Vec<SidecarCheck> {
     // The stream against the carriers it was hidden in. A sidecar larger
     // than its carriers is one that was written over itself.
     let decode = &inspection.decode;
-    checks.push(if decode.bsc1_byte_length <= decode.capacity_bytes {
+    checks.push(if decode.wvs1_byte_length <= decode.capacity_bytes {
         SidecarCheck::pass(
             "Sidecar fits its carriers",
             format!(
                 "{} of {} bytes across {} carrier pairs",
-                decode.bsc1_byte_length, decode.capacity_bytes, decode.carrier_pairs
+                decode.wvs1_byte_length, decode.capacity_bytes, decode.carrier_pairs
             ),
         )
     } else {
@@ -285,17 +284,17 @@ fn collect_checks(inspection: &SidecarInspection) -> Vec<SidecarCheck> {
             "Sidecar fits its carriers",
             format!(
                 "{} bytes will not fit {} bytes of carrier",
-                decode.bsc1_byte_length, decode.capacity_bytes
+                decode.wvs1_byte_length, decode.capacity_bytes
             ),
         )
     });
 
-    // The pointer in BRD1. A record may carry a sidecar without declaring
+    // The pointer in WVR1. A record may carry a sidecar without declaring
     // one, so absence is reported rather than failed; a pointer that lies
     // about the digest is a failure.
     match (&inspection.pointer, inspection.pointer_digest_matches) {
         (Some(pointer), Some(true)) => checks.push(SidecarCheck::pass(
-            "BRD1 sidecar pointer digest",
+            "WVR1 sidecar pointer digest",
             format!(
                 "SHA-256 matches, {} bytes over {}",
                 pointer.length,
@@ -303,11 +302,11 @@ fn collect_checks(inspection: &SidecarInspection) -> Vec<SidecarCheck> {
             ),
         )),
         (Some(_), Some(false)) => checks.push(SidecarCheck::fail(
-            "BRD1 sidecar pointer digest",
+            "WVR1 sidecar pointer digest",
             "the pointer's SHA-256 is not the digest of the stream that was read",
         )),
         _ => checks.push(SidecarCheck::pass(
-            "BRD1 sidecar pointer",
+            "WVR1 sidecar pointer",
             "absent; the sidecar was found by its own magic",
         )),
     }
@@ -396,55 +395,10 @@ fn carrier_names(pointer: &record_sidecar::SidecarHeaderPointer) -> String {
 
 fn display_header_detail(item: &SidecarDecodedItem) -> Result<String> {
     let bytes = record_sidecar::decode_base64_text(&item.data_base64, "display header")?;
-    if bytes.len() != DISPLAY_HEADER_LENGTH {
-        anyhow::bail!(
-            "display header is {} bytes, not the fixed {DISPLAY_HEADER_LENGTH}",
-            bytes.len()
-        );
-    }
-    if &bytes[..4] != DISPLAY_HEADER_MAGIC {
-        anyhow::bail!("display header magic is {}", ascii_magic(&bytes));
-    }
-    if bytes[4] != DISPLAY_HEADER_VERSION {
-        anyhow::bail!(
-            "display header version {} is not the supported {DISPLAY_HEADER_VERSION}",
-            bytes[4]
-        );
-    }
-    if bytes[5] as usize != DISPLAY_HEADER_LENGTH {
-        anyhow::bail!(
-            "display header declares length {}, not {DISPLAY_HEADER_LENGTH}",
-            bytes[5]
-        );
-    }
-
-    let payload_crc = u32::from_be_bytes(bytes[8..12].try_into().expect("slice length"));
-    let actual_payload_crc = record_core::crc32_ieee(&bytes[16..]);
-    if payload_crc != actual_payload_crc {
-        anyhow::bail!(
-            "display header payload CRC is {payload_crc:#010x}, computed {actual_payload_crc:#010x}"
-        );
-    }
-
-    let header_crc = u32::from_be_bytes(bytes[12..16].try_into().expect("slice length"));
-    let mut for_crc = bytes.clone();
-    for_crc[12..16].fill(0);
-    let actual_header_crc = record_core::crc32_ieee(&for_crc);
-    if header_crc != actual_header_crc {
-        anyhow::bail!(
-            "display header CRC is {header_crc:#010x}, computed {actual_header_crc:#010x}"
-        );
-    }
-
-    let design = ascii_field(&bytes[16..56]);
+    let decoded = decode_package_display_header_bytes(&bytes)?;
     Ok(format!(
-        "BDH1 v{}, both CRCs match{}",
-        bytes[4],
-        if design.is_empty() {
-            String::new()
-        } else {
-            format!(", design {design:?}")
-        }
+        "WVD1 v{}, 32 bytes, CRC-32 {:#010x} valid, preset {}",
+        decoded.version, decoded.header_crc32, decoded.design_preset_name
     ))
 }
 
@@ -469,12 +423,6 @@ fn cover_detail(item: &SidecarDecodedItem) -> Result<String> {
         anyhow::bail!("the album cover is not an AVIF file");
     }
     Ok(format!("AVIF, {} bytes", bytes.len()))
-}
-
-fn ascii_field(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes)
-        .trim_end_matches(['\0', ' '])
-        .to_owned()
 }
 
 fn ascii_magic(bytes: &[u8]) -> String {
@@ -518,7 +466,7 @@ pub fn sections(report: &SidecarReport) -> Vec<ManifestSection> {
     let mut carried = ManifestSection::new("SIDECAR");
     match inspection.pointer.as_ref() {
         Some(pointer) => {
-            carried.push(ManifestRow::new("Declared by", "BRD1 pointer"));
+            carried.push(ManifestRow::new("Declared by", "WVR1 pointer"));
             carried.push(ManifestRow::new("Scheme", &pointer.scheme));
             carried.push(ManifestRow::new("Carriers", carrier_names(pointer)));
             carried.push(ManifestRow::new("Seed", format!("{:#010x}", pointer.seed)));
@@ -528,13 +476,13 @@ pub fn sections(report: &SidecarReport) -> Vec<ManifestSection> {
     }
     carried.push(ManifestRow::new(
         "Container",
-        format!("BSC1 v{}", validation.version),
+        format!("WVS1 v{}", validation.version),
     ));
     carried.push(ManifestRow::new(
         "Stream",
         format!(
             "{} bytes of {} carried",
-            decode.bsc1_byte_length, decode.capacity_bytes
+            decode.wvs1_byte_length, decode.capacity_bytes
         ),
     ));
     carried.push(ManifestRow::new(

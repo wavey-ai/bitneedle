@@ -11,7 +11,6 @@
 use record_cut::{
     encode_record_stream, PayloadDescriptorInput, PayloadEntryInput, RecordStreamInput, TrackInput,
 };
-use record_groove::{ToneOrdering, TonedConfig, TonedPalette};
 use record_proof::{add_print_calibration, Corner, ProofLayout, RECORD_SIZE};
 use record_render::render_chunk_stream_to_png;
 
@@ -101,6 +100,7 @@ fn main() {
         payload_descriptors: vec![PayloadDescriptorInput::from_container("ECDC")],
         tracks: vec![TrackInput { title: "Test".into(), first_revolution_index: None, revolution_count: None }],
         track_gaps: vec![],
+        nte1: None,
     };
     let stream = encode_record_stream(&input, &[PayloadEntryInput { payload_descriptor_index: 0, bytes: payload }]).unwrap();
     let options = serde_json::json!({ "grooveToneColor": "#FFC0CB" }).to_string();
@@ -179,82 +179,6 @@ fn main() {
             Ok((_, s)) if s.bytes == stream => println!("{name}: decodes to the ORIGINAL stream"),
             Ok(_) => println!("{name}: decodes, but to a DIFFERENT stream"),
             Err(e) => println!("{name}: decode FAILED: {}", e.to_string().lines().next().unwrap_or("")),
-        }
-    }
-
-    // 5. bpp sweep with noise: current palette selection vs a max-separation
-    //    selection, hue shift + Gaussian noise, affine fit from the palette,
-    //    nearest-palette snap.
-    let base = [255u8, 192, 203];
-    let tol = 64u8;
-    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
-    let mut gauss = move || -> f64 {
-        let mut u = || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            (rng >> 11) as f64 / (1u64 << 53) as f64
-        };
-        let (u1, u2) = (u().max(1e-12), u());
-        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos()
-    };
-    let dist = |a: [u8; 3], b: [u8; 3]| -> i64 {
-        a.iter().zip(b.iter()).map(|(&x, &y)| (i64::from(x) - i64::from(y)).pow(2)).sum()
-    };
-    let candidates = TonedPalette::candidates(base, tol);
-    println!(
-        "\nbpp sweep: base #FFC0CB tol {tol} ({} iso-luma candidates), hue {degrees:.1}° + noise σ, snap after affine fit",
-        candidates.len()
-    );
-    println!("  {:<10} {:>4} {:>7} | {:>7} {:>7} {:>7}", "selection", "bpp", "min-sep", "σ=0", "σ=1", "σ=2");
-    for bpp in [2u32, 4, 6, 8, 10] {
-        let n = 1usize << bpp;
-        let current: Vec<[u8; 3]> = TonedPalette::from_config(TonedConfig {
-            base,
-            luma_tolerance: tol,
-            bits_per_pixel: bpp,
-            ordering: ToneOrdering::ChromaProximity,
-        })
-        .map(|p| (0..p.len()).map(|i| p.color(i)).collect())
-        .unwrap();
-        // Greedy farthest-point over a strided subset of the candidates.
-        let pool: Vec<[u8; 3]> = candidates.iter().copied().step_by((candidates.len() / 20_000).max(1)).collect();
-        let mut spread = vec![base];
-        let mut best = vec![i64::MAX; pool.len()];
-        while spread.len() < n {
-            let last = *spread.last().unwrap();
-            for (i, &c) in pool.iter().enumerate() {
-                best[i] = best[i].min(dist(c, last));
-            }
-            let far = (0..pool.len()).max_by_key(|&i| best[i]).unwrap();
-            spread.push(pool[far]);
-        }
-        for (name, colors) in [("current", &current), ("spread", &spread)] {
-            let mut min_sep = i64::MAX;
-            for (i, &a) in colors.iter().enumerate() {
-                for &b in &colors[i + 1..] {
-                    min_sep = min_sep.min(dist(a, b));
-                }
-            }
-            let mut cols = String::new();
-            for sigma in [0.0, 1.0, 2.0] {
-                let noisy = |c: [u8; 3], g: &mut dyn FnMut() -> f64| -> [u8; 3] {
-                    hue_shift(c, degrees).map(|v| (f64::from(v) + sigma * g()).round().clamp(0.0, 255.0) as u8)
-                };
-                let pairs: Vec<_> = colors.iter().map(|&c| (noisy(c, &mut gauss).map(f64::from), c.map(f64::from))).collect();
-                let m = fit_affine(&pairs);
-                let trials = 20;
-                let mut ok = 0usize;
-                for (idx, &c) in colors.iter().enumerate() {
-                    for _ in 0..trials {
-                        let corrected = apply(&m, noisy(c, &mut gauss));
-                        let nearest = (0..colors.len()).min_by_key(|&j| dist(colors[j], corrected)).unwrap();
-                        ok += usize::from(nearest == idx);
-                    }
-                }
-                cols += &format!(" {:>6.1}%", 100.0 * ok as f64 / (colors.len() * trials) as f64);
-            }
-            println!("  {name:<10} {bpp:>4} {:>7.1} |{cols}", (min_sep as f64).sqrt());
         }
     }
 }

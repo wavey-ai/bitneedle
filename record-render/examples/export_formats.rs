@@ -38,6 +38,7 @@ fn main() -> Result<()> {
             revolution_count: None,
         }],
         track_gaps: vec![],
+        nte1: None,
     };
     let entries = vec![PayloadEntryInput {
         payload_descriptor_index: 0,

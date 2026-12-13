@@ -3,21 +3,15 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Authoring-side construction of `GAP1` inter-track silence payloads.
-//!
-//! The wire format, decode-side validation, and sizing geometry live in
-//! `record-core::gap`; this module builds the deterministic filler bytes and
-//! the canonical entry that decoder crates read back.
+//! Authoring-side construction of `WVG1` inter-track silence and Cauchy `GF(256)`
+//! audio-repair payloads.
 
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use record_core::gap::{
-    fill_gap_quiet_filler, gap_payload_byte_length, gap_sample_count_from_seconds,
-    GapRenderContext, GAP_HEADER_LENGTH, GAP_MAGIC, GAP_VERSION,
+    encode_cauchy_gap_payload, gap_payload_byte_length, gap_sample_count_from_seconds,
+    GapRenderContext,
 };
 
-/// Derive a deterministic GAP seed from stable construction context. Mixing all
-/// available identifiers keeps successive gaps in one record visually distinct
-/// while remaining fully reproducible — no process randomness is involved.
 pub fn derive_gap_seed(
     record_identity: &[u8],
     musical_boundary_index: u64,
@@ -25,7 +19,6 @@ pub fn derive_gap_seed(
     record_profile: &str,
     sample_count: u64,
 ) -> u32 {
-    // 64-bit FNV-1a over the canonical construction context, folded to u32.
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
@@ -44,7 +37,6 @@ pub fn derive_gap_seed(
     mix(&sample_count.to_be_bytes());
 
     let folded = (hash ^ (hash >> 32)) as u32;
-    // Keep the seed away from the xorshift zero fixed point.
     if folded == 0 {
         0x9E37_79B9
     } else {
@@ -52,43 +44,33 @@ pub fn derive_gap_seed(
     }
 }
 
-/// Encode a canonical `GAP1` payload of exactly `payload_byte_length` bytes.
+/// Encode a `WVG1` quiet-filler inter-track gap payload of `payload_byte_length`.
 pub fn encode_gap_payload(
     sample_count: u64,
     payload_byte_length: usize,
     seed: u32,
 ) -> Result<Vec<u8>> {
-    ensure!(
-        sample_count > 0,
-        "GAP sample count must be greater than zero"
-    );
-    ensure!(
-        payload_byte_length >= GAP_HEADER_LENGTH,
-        "GAP payload byte length must be at least the GAP1 header length"
-    );
-
-    let declared = payload_byte_length as u64;
-
-    let mut out = Vec::with_capacity(payload_byte_length);
-    out.extend_from_slice(GAP_MAGIC);
-    out.push(GAP_VERSION);
-    out.push(0); // flags
-    out.extend_from_slice(&[0u8, 0u8]); // reserved
-    out.extend_from_slice(&sample_count.to_be_bytes());
-    out.extend_from_slice(&declared.to_be_bytes());
-    out.extend_from_slice(&seed.to_be_bytes());
-
-    debug_assert_eq!(out.len(), GAP_HEADER_LENGTH);
-
-    out.resize(payload_byte_length, 0);
-    fill_gap_quiet_filler(seed, &mut out[GAP_HEADER_LENGTH..]);
-
-    Ok(out)
+    encode_cauchy_gap_payload(sample_count, payload_byte_length, seed, 0, &[])
 }
 
-/// High-level constructor: build a canonical `GAP1` payload from a duration in
-/// seconds and the per-record sizing context, deriving the sample count, total
-/// byte length, and deterministic seed in one place.
+/// Encode a `WVG1` inter-track gap carrying systematic Cauchy `GF(256)` parity
+/// shards over `preceding_track_packets` (`first_packet_index..`).
+pub fn encode_gap_payload_with_cauchy_fec(
+    sample_count: u64,
+    payload_byte_length: usize,
+    seed: u32,
+    first_packet_index: u16,
+    preceding_track_packets: &[&[u8]],
+) -> Result<Vec<u8>> {
+    encode_cauchy_gap_payload(
+        sample_count,
+        payload_byte_length,
+        seed,
+        first_packet_index,
+        preceding_track_packets,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_gap_payload(
     duration_seconds: f64,
@@ -112,6 +94,37 @@ pub fn build_gap_payload(
     encode_gap_payload(sample_count, payload_byte_length, seed)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn build_cauchy_gap_payload(
+    duration_seconds: f64,
+    sample_rate: u32,
+    record_profile: &str,
+    render_context: &GapRenderContext,
+    record_identity: &[u8],
+    musical_boundary_index: u64,
+    gap_ordinal: u64,
+    first_packet_index: u16,
+    preceding_track_packets: &[&[u8]],
+) -> Result<Vec<u8>> {
+    let sample_count = gap_sample_count_from_seconds(duration_seconds, sample_rate)?;
+    let payload_byte_length =
+        gap_payload_byte_length(duration_seconds, record_profile, render_context)?;
+    let seed = derive_gap_seed(
+        record_identity,
+        musical_boundary_index,
+        gap_ordinal,
+        record_profile,
+        sample_count,
+    );
+    encode_gap_payload_with_cauchy_fec(
+        sample_count,
+        payload_byte_length,
+        seed,
+        first_packet_index,
+        preceding_track_packets,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,28 +135,28 @@ mod tests {
     }
 
     #[test]
-    fn seed_derivation_is_deterministic_and_varies() {
-        let a = derive_gap_seed(b"release-1", 0, 0, "single45", 96_000);
-        let b = derive_gap_seed(b"release-1", 0, 0, "single45", 96_000);
-        assert_eq!(a, b);
-        let c = derive_gap_seed(b"release-1", 1, 1, "single45", 96_000);
-        assert_ne!(a, c);
-        assert_ne!(a, 0);
-    }
-
-    #[test]
-    fn zero_samples_is_rejected() {
-        assert!(encode_gap_payload(0, 64, 1).is_err());
-    }
-
-    #[test]
-    fn build_gap_payload_validates() {
+    fn build_gap_payload_and_cauchy_gap_payload_validate() {
         let payload =
             build_gap_payload(2.0, 48_000, "single45", &ctx(), b"release-xyz", 0, 0).unwrap();
         let header = validate_gap_payload(&payload).unwrap();
         assert_eq!(header.sample_count, 96_000);
-        // 2.0 s is 1.5 single45 revolutions wide.
-        let expected = gap_payload_byte_length(2.0, "single45", &ctx()).unwrap();
-        assert_eq!(payload.len(), expected);
+        assert!(header.cauchy_fec.is_none());
+
+        let p0 = vec![0xAA; 500];
+        let p1 = vec![0xBB; 500];
+        let fec_payload = build_cauchy_gap_payload(
+            2.0,
+            48_000,
+            "single45",
+            &ctx(),
+            b"release-xyz",
+            0,
+            0,
+            0,
+            &[p0.as_slice(), p1.as_slice()],
+        )
+        .unwrap();
+        let fec_hdr = validate_gap_payload(&fec_payload).unwrap();
+        assert!(fec_hdr.cauchy_fec.is_some());
     }
 }

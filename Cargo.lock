@@ -19,21 +19,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "alloc-no-stdlib"
-version = "2.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
-
-[[package]]
-name = "alloc-stdlib"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94fb8275041c72129eb51b7d0322c29b8387a0386127718b096429201a5d6ece"
-dependencies = [
- "alloc-no-stdlib",
-]
-
-[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -121,7 +106,7 @@ checksum = "b4388bee8683e3d04af747c73422af53102d2bd24d9eadb6cbc100baef4b43f8"
 
 [[package]]
 name = "bitneedle"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "bitneedle-id",
  "bytes2rgb",
@@ -134,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "bitneedle-id"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "rand_core 0.6.4",
  "serde",
@@ -163,27 +148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "brotli"
-version = "7.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc97b8f16f944bba54f0433f07e30be199b6dc2bd25937444bbad560bcea29bd"
-dependencies = [
- "alloc-no-stdlib",
- "alloc-stdlib",
- "brotli-decompressor",
-]
-
-[[package]]
-name = "brotli-decompressor"
-version = "4.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a334ef7c9e23abf0ce748e8cd309037da93e606ad52eb372e4ce327a0dcfbdfd"
-dependencies = [
- "alloc-no-stdlib",
- "alloc-stdlib",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -203,10 +167,9 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
 name = "bytes2rgb"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
- "png 0.17.16",
 ]
 
 [[package]]
@@ -533,6 +496,15 @@ checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+]
+
+[[package]]
+name = "frame-header"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cc04ce8cfeb0860bb501c30c1fd9d1c942a90e2244f5a98ab18d5a8d8b1b2c5"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -978,9 +950,9 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 
 [[package]]
 name = "rand"
-version = "0.9.4"
+version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44c5af06bb1b7d3216d91932aed5265164bf384dc89cd6ba05cf59a35f5f76ea"
+checksum = "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41"
 dependencies = [
  "rand_chacha",
  "rand_core 0.9.5",
@@ -1022,11 +994,13 @@ checksum = "60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3"
 
 [[package]]
 name = "record-core"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
+ "crc32fast",
  "encodec-rs 0.1.1",
+ "frame-header",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1034,20 +1008,18 @@ dependencies = [
 
 [[package]]
 name = "record-cut"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
- "chacha20poly1305",
  "record-core",
  "record-descriptor",
- "record-groove",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "record-cut-wasm"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1069,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "record-decode"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1085,13 +1057,13 @@ dependencies = [
 
 [[package]]
 name = "record-descriptor"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
- "brotli",
  "bytes2rgb",
  "chacha20poly1305",
+ "crc32fast",
  "record-core",
  "serde",
  "serde_json",
@@ -1100,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "record-drm"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1121,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "record-groove"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "png 0.17.16",
@@ -1129,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "record-label"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "record-core",
@@ -1139,13 +1111,16 @@ dependencies = [
 
 [[package]]
 name = "record-package"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
+ "bytes2rgb",
+ "image",
  "record-core",
  "record-cut",
  "record-decode",
  "record-descriptor",
+ "record-groove",
  "record-sidecar",
  "serde",
  "serde_json",
@@ -1154,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "record-proof"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "image",
@@ -1171,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "record-render"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1188,12 +1163,13 @@ dependencies = [
 
 [[package]]
 name = "record-sidecar"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
- "brotli",
  "bytes2rgb",
+ "crc32fast",
+ "flate2",
  "getrandom 0.3.4",
  "image",
  "record-core",
@@ -1207,15 +1183,18 @@ dependencies = [
 
 [[package]]
 name = "record-verify"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
+ "ed25519-dalek",
+ "record-core",
  "record-descriptor",
+ "sha2 0.10.9",
 ]
 
 [[package]]
 name = "record-wasm"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1403,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "test-spin"
-version = "0.1.9"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "base64",

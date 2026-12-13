@@ -702,15 +702,15 @@ pub fn unwrap_key_aead(kek32: &[u8], aad: &[u8], wrapped: &[u8]) -> Result<Vec<u
 }
 
 // ---------------------------------------------------------------------------
-// PNG + BSC1 Sidecar Helpers (enabled under `feature = "png"`)
+// PNG + WVS1 Sidecar Helpers (enabled under `feature = "png"`)
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "png")]
 pub fn record_release_binding_hash_hex(png_bytes: &[u8]) -> Result<String> {
     let (_profile, mut descriptor) =
         record_decode::decode_record_descriptor_from_png(png_bytes, None)
-            .context("could not decode BRD1 descriptor from PNG")?;
-    // Exclude mutable sidecar pointer and legacy cache-encryption segment so the
+            .context("could not decode WVR1 descriptor from PNG")?;
+    // Exclude mutable sidecar pointer and cache-encryption trailer segment so the
     // release commitment stays invariant before stamping, after Device 1 stamping,
     // and after Device 2..N re-stamping on transfer.
     descriptor.bsc_pointer = None;
@@ -723,7 +723,7 @@ pub fn record_release_binding_hash_hex(png_bytes: &[u8]) -> Result<String> {
 pub fn decode_record_descriptor_summary_json(png_bytes: &[u8]) -> Result<String> {
     let (profile, descriptor) =
         record_decode::decode_record_descriptor_from_png(png_bytes, None)
-            .context("could not decode BRD1 descriptor from PNG")?;
+            .context("could not decode WVR1 descriptor from PNG")?;
     Ok(serde_json::json!({
         "recordProfile": profile,
         "title": descriptor.title,
@@ -747,7 +747,10 @@ pub fn embed_btd1_in_record_png(
     let mut items: Vec<serde_json::Value> = Vec::new();
     if let Ok(Some(inspection)) = record_sidecar::inspect_record_png_sidecar(png_bytes, None) {
         for item in inspection.decoded.items {
-            if item.name == BTD1_SIDECAR_ITEM_NAME || item.mime == BTD1_SIDECAR_ITEM_MIME {
+            if item.item_type == record_sidecar::SIDECAR_TYPE_TAPE_CAPSULE
+                || item.name == BTD1_SIDECAR_ITEM_NAME
+                || item.mime == BTD1_SIDECAR_ITEM_MIME
+            {
                 continue;
             }
             items.push(serde_json::json!({
@@ -762,7 +765,7 @@ pub fn embed_btd1_in_record_png(
     }
 
     items.push(serde_json::json!({
-        "type": record_sidecar::SIDECAR_TYPE_OPAQUE,
+        "type": record_sidecar::SIDECAR_TYPE_TAPE_CAPSULE,
         "codec": record_sidecar::SIDECAR_CODEC_RAW,
         "name": BTD1_SIDECAR_ITEM_NAME,
         "mime": BTD1_SIDECAR_ITEM_MIME,
@@ -779,7 +782,7 @@ pub fn embed_btd1_in_record_png(
     });
     let (rewritten, summary) =
         record_sidecar::rewrite_record_png(png_bytes, &render_options.to_string(), None)
-            .context("could not embed BTD1 DRM capsule into record PNG BSC1 sidecar")?;
+            .context("could not embed BTD1 DRM capsule into record PNG WVS1 sidecar")?;
 
     Ok((rewritten, serde_json::to_value(summary)?))
 }
@@ -790,7 +793,10 @@ pub fn extract_btd1_from_record_png(png_bytes: &[u8]) -> Result<Option<Vec<u8>>>
         return Ok(None);
     };
     for item in inspection.decoded.items {
-        if item.name == BTD1_SIDECAR_ITEM_NAME || item.mime == BTD1_SIDECAR_ITEM_MIME {
+        if item.item_type == record_sidecar::SIDECAR_TYPE_TAPE_CAPSULE
+            || item.name == BTD1_SIDECAR_ITEM_NAME
+            || item.mime == BTD1_SIDECAR_ITEM_MIME
+        {
             let bytes = BASE64_STD
                 .decode(&item.data_base64)
                 .context("invalid base64 in BTD1 sidecar item")?;
