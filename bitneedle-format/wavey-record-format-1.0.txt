@@ -4,30 +4,16 @@ Specification: wavey-record-format-1.0
 Version: 1.0.0
 Status: Official specification
 Date: 12 December 2026
+Errata incorporated: 13 December 2026
 Supersedes: draft-bitneedle-picture-record-format-00 through -07
 SPDX-License-Identifier: CC0-1.0
 
 ## Abstract
 
-This specification defines the Wavey Picture Record Format 1.0. A Wavey picture
-record is an exact-digital 576 by 576 RGBA raster image whose visible vinyl
-groove carries a self-describing, self-healing audio byte stream.
-
-Three registered annular record profiles scale RIAA and IEC 60098 physical vinyl
-dimensions onto the 576 by 576 canvas, using the UK and LP 7.24 mm spindle hole
-as the default center geometry across all sizes. The outer lead-in and inner
-run-out grooves carry a `WVR1` rim descriptor protected by interleaved `GF(256)`
-Reed-Solomon parity. The main program spiral runs in integer `Q16.16`
-coordinates and carries a `WVA1` audio stream built on `FrameHeaderV2` packets
-and zero-nonce `NTE1` authenticated encryption.
-
-Optional dark inter-track bands carry `WVG1` Cauchy `GF(256)` erasure parity
-that heals damaged audio revolutions. Free groove bands and steganographic pixel
-pairs carry an optional `WVS1` sidecar (`DeflateRaw` compression, `WVD1`
-32-byte binary display header, and `BTD1` post-quantum key capsules). An
-optional `WVP1` (`.wvp`) package transports exact `WVR1`, `WVA1`, `WVS1`, and
-`ArtworkBase` PNG sections with pixel-exact reconstruction of the 576 by 576
-record image.
+A Wavey picture record stores audio in the visible groove of a 576 by 576
+lossless image. An image viewer shows the record. A player reads the rim to
+find where the groove starts and follows the spiral to recover the audio bytes.
+The dark bands between tracks can carry repair data for damaged audio packets.
 
 ## Intellectual property and license notice
 
@@ -63,10 +49,18 @@ terms requires a separate patent license where applicable.
 
 ## 1. Introduction
 
-A Wavey picture record stores recoverable digital audio inside the pixels of a
-576 by 576 lossless RGBA image. Every physical band on a pressed record maps to
-an annular region of the image: outer rim, lead-in, program spiral, silent
-groove, run-out, finishing lock ring, label, and center hole.
+Open the [two-note record](../bitneedle/examples/records/two-notes.record.png) to see a 7-inch
+single. Its groove holds a 440 Hz note followed by a 660 Hz note. Together
+they last 1⅓ seconds at 48,000 samples per second. The direct RGB groove
+stores 24,002 bytes, including 23,942 bytes of mono FLAC audio (about
+144 kb/s). The [audio extracted from the record](../bitneedle/examples/records/two-notes.flac)
+plays in a FLAC player. Appendix A.6 gives the expected bytes and hashes.
+
+The audio bitrate and the number of groove pixels determine how much music
+fits. For example, the LP spiral at `b_value = 0.25` in Appendix A.1 has
+119,160 addressable pixels. Direct RGB stores three bytes per pixel for a total
+of 357,480 bytes. At 64,000 audio bits per second, the upper bound is 44.685
+seconds before headers or repair data. Lower bitrates allow longer recordings.
 
 Version 1.0 establishes a clean wire format across seven magic identifiers:
 
@@ -299,6 +293,8 @@ For quarter-turn offset `0 <= v < 16384`:
     frac = v & 63
     interp_quarter_cos_q24(v) = ((COS_Q24[idx] * (64 - frac)) + (COS_Q24[idx + 1] * frac) + 32) >> 6
 
+At the quarter-turn endpoint `v = 16384`, return `COS_Q24[256] = 0` directly.
+
 For arbitrary `turn_q16`, let `u = turn_q16 rem_euclid 65536`:
 
 * Quadrant 0 (`u >> 14 == 0`): `+interp_quarter_cos_q24(u)`
@@ -423,6 +419,13 @@ down to `payload_outer_radius`). Any bytes exceeding lead-in capacity spill in
 order into the run-out and locked-groove trailer traced from
 `cut_inner_radius`.
 
+To locate the prefix, trace a counterclockwise Archimedean lead-in from
+12 o'clock. Use Section 6.3 with `start = header_outer_radius`,
+`stop = payload_outer_radius`, and `pitch_per_turn_q16 = (start - stop) * 32768`
+(two turns). After thinning, take the contiguous sequence from the first pixel
+strictly inside the start radius through the last pixel strictly outside the
+stop radius. Measure both distances from the disc center in Section 4.
+
 ### 8.2 Fixed 32-byte rim prefix
 
     +--------+------+-------+----------------------------------------------+
@@ -541,10 +544,18 @@ duplicates:
 
 ### 8.5 Post-press mutable trailer tags (`0x10..=0x12`)
 
-* **`0x10` (`SidecarPointer`):** 48-byte `WVS1` header pointer (Section 13.4).
-* **`0x11` (`RegistrarDeferred`):** `flags: u8` (bit 0 = `chain_anchor`, bit 1
-  = `isrcs`, bit 2 = `upc` GTIN/UPC/EAN mod-10 checked), present fields, and
-  `varuint`-prefixed `SignedReleaseReference` signing `deferred_commitment`.
+* **`0x10` (`SidecarPointer`):** 48-byte `WVS1` header pointer (Section 13.3).
+* **`0x11` (`RegistrarDeferred`):** Start with `flags: u8`. Set at least one
+  of bits 0 through 2 and set the remaining bits to zero. Write each present
+  field in bit order, with its byte length as a `varuint`:
+  - Bit 0: nonempty `chain_anchor` bytes.
+  - Bit 1: the ISRC list, encoded like `press_isrcs` in Section 8.4, bit 11.
+    The field's length covers the count and all indexed codes.
+  - Bit 2: ASCII barcode digits with the check digit specified in Section 8.4,
+    bit 12.
+  The flags and all present length-prefixed fields form `deferred_payload_bytes`
+  in Section 12. Append the byte length of the `SignedReleaseReference` as a
+  `varuint`, then the reference signing `deferred_commitment`.
 * **`0x12` (`LocalCacheBinding`):** `version: u8 (= 1)`, `alg: u8 (= 1)`,
   `kdf: u8 (= 1)`, `reserved: u8 (= 0)`, `secret: [u8; 32]`.
 
@@ -646,18 +657,21 @@ metadata bytes and one or more concatenated `FrameHeaderV2` packets:
   - `container_code: u8`: `1 = OPUS`, `2 = OPUS-CUSTOM`, `3 = FLAC`,
     `4 = ECDC`, `5 = GAP`, `255 = EXTENSION` (followed by `u16be`-prefixed
     UTF-8 name).
-  - `descriptor_flags: u8`: `0x01` explicit codec string, `0x02` `sample_rate:
-    u32be`, `0x04` `channels: u8`, `0x08` output geometry (`block_samples:
+  - `descriptor_flags: u8`: `0x01` `u16be`-length-prefixed UTF-8 codec
+    string, `0x02` `sample_rate: u32be`, `0x04` `channels: u8`,
+    `0x08` output geometry (`block_samples:
     u32be`, `output_offset_samples: u32be`, `output_samples: u32be`), `0x10`
     raw `u32be`-prefixed JSON `codec_metadata`, `0x20` compact binary `ECDC`
     config (`varuint` length + `[0xEC, 0xDC, 0x01, flags, acv, nc: varuint,
     fp: varuint, mr: varuint, fl: varuint]`).
-* `entry_count: varuint`, followed by `entry_count` entries: `byte_len:
-  varuint`, plus `descriptor_index: u8` when `flags & 0x02`.
-* `track_count: varuint`, followed by each track: `u16be`-prefixed UTF-8
+* `entry_count: u16be` (at least 1), followed by `entry_count` entries.
+  Each entry starts with `byte_len: varuint`, the positive payload length
+  in bytes. Read `descriptor_index: u8` when `flags & 0x02`. Otherwise use 0.
+* `track_count: u16be` (at least 1), followed by each track: `u16be`-prefixed UTF-8
   `title`, plus `(first_rev: varuint, rev_count: varuint)` when `flags & 0x04`.
-* If `flags & 0x08`: `gap_count: varuint`, followed by `(first_rev: varuint,
-  rev_count: varuint, after_track_idx: varuint)`.
+  Otherwise the zero-based track index gives `first_rev` and `rev_count` is 1.
+* If `flags & 0x08`, read `gap_count: u16be`, followed by `gap_count` triples
+  of `(first_rev: varuint, rev_count: varuint, after_track_idx: varuint)`.
 
 ### 10.2 FrameHeaderV2 packet framing
 
@@ -731,6 +745,9 @@ updates never invalidate the press signature:
 4. **Deferred registrar commitment:**
    `SHA-256("wavey.record.deferred.v1\0" || wvr1_core_sha256 ||
    deferred_payload_len: u32be || deferred_payload_bytes)`.
+   Take `deferred_payload_bytes` from the flags byte of tag `0x11` through its
+   last present field (Section 8.5). Stop before the signature reference's
+   length prefix.
 5. **Sidecar commitment:**
    `SHA-256("wavey.record.sidecar.v1\0" || press_commitment ||
    SHA-256(wvs1_bytes))`.
@@ -983,7 +1000,7 @@ Every vector below is verified against the reference workspace test suite
   - `addressable_pixel_count`: `119160`
   - `first_8`: `[4879, 4878, 4877, 4876, 4875, 4874, 4873, 5443]`
   - `index_sha256`: `7b9217db3e44b16e5b8ea210e15da5ee54271fe95928b15e922f68e3c52221c5`
-* `lp`, `b_value = 0.18` (`pitch_q16 = 74120`):
+* `lp`, `b_value = 0.18` (`pitch_q16 = 74119`):
   - `addressable_pixel_count`: `165178`
   - `index_sha256`: `0c06399cc760e55b2aa02bd6e5860383653e27d59cc94e7451c5c34dd747512d`
 
@@ -1006,6 +1023,16 @@ Complete `WVA1` 1-track stream (`"Side A"`, 75 bytes; SHA-256
     dc01030208804002cb0100010800010006536964652041ae1826080008fa0076
     40bf2f00000004deadbeef
 
+The final metadata fields start at stream byte offset 42:
+
+    00 01                    entry_count = 1 (u16be)
+    08                       entry payload length = 8 (varuint)
+    00 01                    track_count = 1 (u16be)
+    00 06 53 69 64 65 20 41  title length = 6 (u16be), then UTF-8 "Side A"
+
+The first packet begins at byte offset 55. Its header precedes the eight
+payload bytes.
+
 ### A.3 Canonical `WVR1` rim descriptor with 16-byte RS parity (107 bytes)
 
 `single45`, `toned-v3` `1x1` solid `[255, 192, 203]` (`20 bpp`, `feedback_q8 =
@@ -1026,8 +1053,13 @@ Complete `WVA1` 1-track stream (`"Side A"`, 75 bytes; SHA-256
   `4c3484939b4d7723c4567d44781832d7b888982b086f63669e773a4a5f955e61`
 * `press_commitment`:
   `149446d9f455df7bdc03f7db9f35049e4a0bc053d504b5fd6f3c88da71fb567f`
-* `deferred_commitment(press_commitment, "USRC17607839")`:
-  `b1d84db9f59440ddffdb9fdb0ecdce954c39dc72fe582cd341b86765b24233e2`
+* For a later registration of ISRC `USRC17607839` on track index 0, the
+  18-byte `deferred_payload_bytes` are `021000010000555352433137363037383339`.
+  The first six bytes encode flags `02`, field length `10` (hex), count
+  `0001`, and track index `0000`. The remaining bytes encode the ASCII ISRC.
+  With the `wvr1_core_sha256` above and length `00000012` (hex), Section 12
+  gives `deferred_commitment`
+  `ba71a9a3b223ae1c604c09a0f8fb589fce6782c759dab41da7b81c6f8077b5e3`.
 * `sidecar_commitment(press_commitment, [0x22; 32])`:
   `9b02ce9ed610ae4358121aad41eeb101617706415499e458e6b4140423eb3751`
 
@@ -1070,6 +1102,22 @@ Default 32-byte binary `WVD1` display header:
 [24,32,48], [24,40,48], [24,40,56]]`, 7 bytes):
 
     f520fa0a791028
+
+### A.6 Playable single in direct RGB
+
+Use [two-notes.record.png](../bitneedle/examples/records/two-notes.record.png) as input to the
+decoder in Section 16. The rim specifies profile `single45`, direct RGB, and
+`base_pitch_q16 = 176121`. The track title is "Two notes".
+
+* Groove stream: 24,002 bytes. SHA-256:
+  `ed2e254f305bdcf55a6f21233c32506af7e5ba2d4a4850c17fe7b8b6fc0f6953`.
+* Stream layout: 8-byte prefix, 40-byte metadata, 12-byte packet header,
+  then one 23,942-byte FLAC payload starting at byte offset 60.
+* Extracted FLAC: [two-notes.flac](../bitneedle/examples/records/two-notes.flac). SHA-256:
+  `836aba4b9debbae0b3499a238919990633087e5f9564897cced295224c0379f0`.
+* Decoded audio: 64,000 mono samples at 48,000 Hz. SHA-256 over signed 16-bit
+  little-endian samples in playback order (128,000 bytes):
+  `e3b8f32be874349295ce9363b1871cd193e4d4916ac83e4bfe4a1b83c06b7f5f`.
 
 ---
 

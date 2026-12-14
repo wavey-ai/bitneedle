@@ -80,15 +80,20 @@ pub fn release_commitment(
     )
 }
 
-/// SHA-256 preimage for `DeferredAttestation` (signing post-press registrar
-/// fields in `WVR1` trailer tag `0x11` bound to `press_commitment`).
-pub fn deferred_commitment(press_commitment: [u8; 32], deferred_wire_bytes: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(DEFERRED_DOMAIN);
-    hasher.update(press_commitment);
-    hasher.update((deferred_wire_bytes.len() as u32).to_be_bytes());
-    hasher.update(deferred_wire_bytes);
-    hasher.finalize().into()
+/// Registrar signing input. The payload starts with the flags of tag `0x11`
+/// and ends immediately before the signature reference's length prefix.
+pub fn deferred_identity_bytes(wvr1_core_sha256: [u8; 32], deferred_wire_bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(DEFERRED_DOMAIN.len() + 32 + 4 + deferred_wire_bytes.len());
+    bytes.extend_from_slice(DEFERRED_DOMAIN);
+    bytes.extend_from_slice(&wvr1_core_sha256);
+    bytes.extend_from_slice(&(deferred_wire_bytes.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(deferred_wire_bytes);
+    bytes
+}
+
+/// Binds the post-press registrar fields to the immutable descriptor core.
+pub fn deferred_commitment(wvr1_core_sha256: [u8; 32], deferred_wire_bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(deferred_identity_bytes(wvr1_core_sha256, deferred_wire_bytes)).into()
 }
 
 /// SHA-256 preimage for `SidecarAttestation` (signing a `WVS1` sidecar bound to
@@ -117,7 +122,7 @@ mod tests {
         let revs = [revolution_commitment(rid, 0, wva1)];
 
         let press = release_commitment_v2(rid, 0, 1, wva1, core, &revs);
-        let def = deferred_commitment(press, b"isrc-payload");
+        let def = deferred_commitment(core, b"isrc-payload");
         let sc = sidecar_commitment(press, Sha256::digest(b"wvs1").into());
 
         assert_ne!(press, def);

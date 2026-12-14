@@ -4,6 +4,12 @@ All notable changes to the Wavey picture record format and workspace crates are 
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- Corrected the 1.0 specification for audio table counts and the registrar signature example. The example now uses the descriptor core and the complete encoded registration fields.
+- Specified the lead-in trace and the cosine endpoint. Corrected the printed LP pitch in Appendix A.1.
+- Added a playable two-note record with hashes for the recovered stream, FLAC file, and decoded samples.
+
 ## [1.0.0] - 2026-12-12
 
 ### Added

@@ -6,6 +6,8 @@ This guide summarizes the official Wavey Picture Record Format 1.0, which combin
 
 The normative specification is [`wavey-record-format-1.0.txt`](wavey-record-format-1.0.txt). Historical pre-1.0 drafts remain archived in `draft-bitneedle-picture-record-format-00.txt` through `draft-bitneedle-picture-record-format-07.txt`.
 
+The [two-note record](../bitneedle/examples/records/two-notes.record.png) holds 1⅓ seconds of mono audio. Compare a decoder's output with the [extracted FLAC](../bitneedle/examples/records/two-notes.flac) and the hashes in Appendix A.6.
+
 ## At a glance
 
 ```text

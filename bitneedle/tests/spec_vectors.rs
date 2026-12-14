@@ -5,10 +5,7 @@
 
 use bytes2rgb::{pack_q5_cells_delta, unpack_q5_cells_delta};
 use record_core::chunk::{encode_wva1_packet, EncodingFlag, WvaPacketHeaderSpec};
-use record_core::commitment::{
-    deferred_commitment as core_deferred_commitment, release_commitment_v2, revolution_commitment,
-    sidecar_commitment,
-};
+use record_core::commitment::{release_commitment_v2, revolution_commitment, sidecar_commitment};
 use record_core::ecdc::{ecdc_codec_metadata_json, try_pack_ecdc_binary_config, EcdcCodecMetadata};
 use record_core::gap::encode_cauchy_gap_payload;
 use record_core::{
@@ -17,8 +14,9 @@ use record_core::{
     RECORD_STREAM_METADATA_VERSION,
 };
 use record_descriptor::{
-    decode_record_descriptor_bytes, descriptor_commitment, encode_record_descriptor_with_fec,
-    RecordDescriptor, ToneFieldDescriptor, PAYLOAD_ENCODING_TONED_V3, RECORD_DESCRIPTOR_VERSION,
+    decode_record_descriptor_bytes, deferred_commitment, descriptor_commitment,
+    encode_record_descriptor_with_fec, RecordDescriptor, ToneFieldDescriptor, TrackIsrc,
+    PAYLOAD_ENCODING_TONED_V3, RECORD_DESCRIPTOR_VERSION,
 };
 use record_package::{encode_package, parse_package};
 use record_sidecar::{
@@ -32,8 +30,29 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn playable_example_recovers_the_published_flac() {
+    let png = include_bytes!("../examples/records/two-notes.record.png");
+    let flac = include_bytes!("../examples/records/two-notes.flac");
+    let record = record_decode::decode_record_png(png).unwrap();
+    assert_eq!(record.record_profile, "single45");
+    assert_eq!(record.descriptor.base_pitch_q16, 176_121);
+    assert_eq!(record.chunk_stream.bytes.len(), 24_002);
+
+    let stream = record_core::parse_record_stream(&record.chunk_stream.bytes).unwrap();
+    assert_eq!(stream.metadata.tracks[0].title, "Two notes");
+    assert_eq!(
+        stream.metadata.payload_descriptors[0].output_samples,
+        Some(64_000)
+    );
+    assert_eq!(
+        record_core::record_stream_payload_bytes(&stream),
+        flac.as_slice()
+    );
+}
+
+#[test]
 fn compute_and_verify_spec_1_0_test_vectors() {
-    // A.1: Canonical WVA1 stream (10-byte binary ECDC config + 1 FrameHeaderV2 packet)
+    // A.2: Canonical WVA1 stream (11-byte binary ECDC config + 1 FrameHeaderV2 packet)
     let ecdc_meta = EcdcCodecMetadata {
         model: "encodec_48khz".to_owned(),
         num_codebooks: 8,
@@ -92,6 +111,9 @@ fn compute_and_verify_spec_1_0_test_vectors() {
     wva1.extend_from_slice(&(meta_bytes.len() as u32).to_be_bytes());
     wva1.extend_from_slice(&meta_bytes);
     wva1.extend_from_slice(&pkt);
+    let decoded_meta = record_core::record_stream_metadata(&wva1).unwrap();
+    assert_eq!(decoded_meta.payload_entries, stream_meta.payload_entries);
+    assert_eq!(decoded_meta.tracks, stream_meta.tracks);
 
     // A.2: Canonical WVS1 sidecar + WVD1 32-byte binary display header + 48-byte pointer
     let wvd1 = build_package_display_header_bytes_from_json("{}").unwrap();
@@ -182,7 +204,12 @@ fn compute_and_verify_spec_1_0_test_vectors() {
 
     let rev0 = revolution_commitment(release_id, 0, [0x11u8; 32]);
     let press_commit = release_commitment_v2(release_id, 0, 1, wva1_sha, core_commit, &[rev0]);
-    let def_commit = core_deferred_commitment(press_commit, b"USRC17607839");
+    let mut registered = decoded_desc;
+    registered.isrcs.push(TrackIsrc {
+        track_index: 0,
+        code: "USRC17607839".to_owned(),
+    });
+    let def_commit = deferred_commitment(&registered).unwrap();
     let sc_commit = sidecar_commitment(press_commit, [0x22u8; 32]);
 
     let ptr = encode_sidecar_header_pointer(&SidecarHeaderPointer {
@@ -253,7 +280,7 @@ fn compute_and_verify_spec_1_0_test_vectors() {
     );
     assert_eq!(
         hex(&def_commit),
-        "b1d84db9f59440ddffdb9fdb0ecdce954c39dc72fe582cd341b86765b24233e2"
+        "ba71a9a3b223ae1c604c09a0f8fb589fce6782c759dab41da7b81c6f8077b5e3"
     );
     assert_eq!(
         hex(&sc_commit),

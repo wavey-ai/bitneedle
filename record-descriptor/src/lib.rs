@@ -2503,13 +2503,10 @@ fn encode_deferred_fields_payload(descriptor: &RecordDescriptor) -> Result<Vec<u
 }
 
 pub fn deferred_identity_bytes(descriptor: &RecordDescriptor) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"wavey.record.deferred.v1\0");
-    out.extend_from_slice(&descriptor_commitment(descriptor)?);
-    let payload = encode_deferred_fields_payload(descriptor)?;
-    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    out.extend_from_slice(&payload);
-    Ok(out)
+    Ok(record_core::commitment::deferred_identity_bytes(
+        descriptor_commitment(descriptor)?,
+        &encode_deferred_fields_payload(descriptor)?,
+    ))
 }
 
 pub fn deferred_commitment(descriptor: &RecordDescriptor) -> Result<[u8; 32]> {
