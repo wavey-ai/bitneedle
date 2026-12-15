@@ -4,17 +4,11 @@ All notable changes to the Bitneedle picture record format and workspace crates 
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
-
-- Restored the Bitneedle name to the [picture record specification](bitneedle-format/bitneedle-picture-record-format-1.0.txt). Wavey Inc publishes the format.
-- Corrected the 1.0 specification for audio table counts and the registrar signature example. The example now uses the descriptor core and the complete encoded registration fields.
-- Specified the lead-in trace and the cosine endpoint. Corrected the printed LP pitch in Appendix A.1.
-- Added a playable two-note record with hashes for the recovered stream, FLAC file, and decoded samples.
-
-## [1.0.0] - 2026-12-12
+## [1.0.0] - 2026-12-15
 
 ### Added
-- Official 1.0 normative specification in `bitneedle-format/bitneedle-picture-record-format-1.0.txt` with machine-verified hexadecimal test vectors in `bitneedle/tests/spec_vectors.rs`.
+- Official 1.0 normative specification in `bitneedle-format/bitneedle-picture-record-format-1.0.txt` (published by Wavey Inc) with machine-verified hexadecimal test vectors in `bitneedle/tests/spec_vectors.rs`, including lead-in trace, cosine endpoint, audio table counts, and complete registrar signature examples.
+- Playable two-note reference record (`bitneedle/examples/records/two-notes.record.png` and `bitneedle/examples/records/two-notes.flac`) with verified hashes for the recovered stream, FLAC file, and decoded samples.
 - Bitneedle 1.0 wire format across all 17 workspace crates (`WVR1` rim descriptor, `WVA1` `FrameHeaderV2` groove audio stream, `WVG1` Cauchy `GF(256)` repair gap rings, `WVS1` `DeflateRaw` sidecar, `WVD1` 32-byte binary display header, `WVC1` local cache envelope, and `WVP1` `.wvp` outer package).
 - Deterministic 64-bit integer `Q16.16` spiral tracing with `isqrt_u64` and the frozen 257-entry `COS_Q24` cosine lookup table in `record-core` and `ordinals`, giving bit-identical pixel chains across native CPUs, WebAssembly, and JavaScript.
 - Interleaved systematic `GF(256)` Reed-Solomon forward error correction (`0x11D`) on `WVR1` rim descriptors and `WVS1` pixel carriers, plus systematic Cauchy `GF(256)` packet-erasure recovery in `WVG1` inter-track gap bands.
