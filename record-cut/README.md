@@ -1,6 +1,6 @@
 # record-cut
 
-Canonical Wavey 1.0 `WVA1` groove audio stream authoring, `WVG1` Cauchy `GF(256)` inter-track repair-ring authoring, and `WVR1` rim descriptor construction.
+Canonical Bitneedle 1.0 `WVA1` groove audio stream authoring, `WVG1` Cauchy `GF(256)` inter-track repair-ring authoring, and `WVR1` rim descriptor construction.
 
 This crate builds valid `WVA1` record streams (`FrameHeaderV2` packets with IEEE CRC-32, compact 11-byte binary `ECDC` wire configs, track revolution mappings, explicit track-gap ranges, and zero-nonce `NTE1` authenticated encryption).
 

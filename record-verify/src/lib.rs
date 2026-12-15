@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Public trust and cryptographic verification for Wavey 1.0 picture records.
+//! Public trust and cryptographic verification for Bitneedle 1.0 picture records.
 //!
 //! Verifies both immutable `WVR1` `PressAttestation` (`SignedReleaseReference`)
 //! and post-press `DeferredAttestation` (signing ISRC, GTIN/UPC, and chain

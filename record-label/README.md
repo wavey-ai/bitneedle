@@ -1,6 +1,6 @@
 # record-label
 
-Canonical Wavey 1.0 label geometry across `single45`, `ten`, and `lp`, UK `7.24 mm` spindle-hole sizing (`SmallSpindle` default), optional US 45 `38.1 mm` dink and push-out knockout geometry, and cutout-style resolution for authoring tools.
+Canonical Bitneedle 1.0 label geometry across `single45`, `ten`, and `lp`, UK `7.24 mm` spindle-hole sizing (`SmallSpindle` default), optional US 45 `38.1 mm` dink and push-out knockout geometry, and cutout-style resolution for authoring tools.
 
 ## License
 

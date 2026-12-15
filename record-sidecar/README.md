@@ -1,6 +1,6 @@
 # record-sidecar (`WVS1` and `WVD1`)
 
-Post-press `WVS1` (`DeflateRaw`) sidecar container, fixed 32-byte binary `WVD1` display header, interleaved `GF(256)` Reed-Solomon carrier parity, `2-2-2` groove-band packing, and pure-integer Rec. 709 `Q8` (`pairsign-safe-luma-v2`) steganographic carrier embedding and recovery for `576 x 576` Wavey 1.0 picture records.
+Post-press `WVS1` (`DeflateRaw`) sidecar container, fixed 32-byte binary `WVD1` display header, interleaved `GF(256)` Reed-Solomon carrier parity, `2-2-2` groove-band packing, and pure-integer Rec. 709 `Q8` (`pairsign-safe-luma-v2`) steganographic carrier embedding and recovery for `576 x 576` Bitneedle 1.0 picture records.
 
 ## Licence
 

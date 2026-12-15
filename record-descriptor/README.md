@@ -1,6 +1,6 @@
 # record-descriptor (`WVR1` and `WVC1`)
 
-Canonical Wavey 1.0 `WVR1` rim descriptor encoding, `2-2-2` RGB-LSB (`6 bpp`) metadata pixel recovery, interleaved `GF(256)` Reed-Solomon self-healing, ISO 3901 ISRC / ISO 15707 ISWC / GS1 GTIN validation, `WVC1` convergent local cache envelopes, and cycle-free press and deferred SHA-256 commitments.
+Canonical Bitneedle 1.0 `WVR1` rim descriptor encoding, `2-2-2` RGB-LSB (`6 bpp`) metadata pixel recovery, interleaved `GF(256)` Reed-Solomon self-healing, ISO 3901 ISRC / ISO 15707 ISWC / GS1 GTIN validation, `WVC1` convergent local cache envelopes, and cycle-free press and deferred SHA-256 commitments.
 
 ## Licence
 

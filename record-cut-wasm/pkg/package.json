@@ -1,7 +1,7 @@
 {
   "name": "record-cut-wasm",
   "type": "module",
-  "description": "WebAssembly facade for Wavey 1.0 record authoring: rendering, program assembly, WVP1 packaging, and record-label profile helpers.",
+  "description": "WebAssembly facade for Bitneedle 1.0 record authoring: rendering, program assembly, WVP1 packaging, and record-label profile helpers.",
   "version": "1.0.0",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {

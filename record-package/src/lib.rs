@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Optional `WVP1` (`.wvp`) transport container for exact Wavey 1.0 record components.
+//! Optional `WVP1` (`.wvp`) transport container for exact Bitneedle 1.0 record components.
 //!
 //! `WVP1` preserves one `WVR1` rim descriptor, one `WVA1` audio stream, an
 //! optional `WVS1` sidecar, and an optional `ARTWORK` (`ArtworkBase`) `576x576`

@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Print-proof post-processing for Wavey picture records.
+//! Print-proof post-processing for Bitneedle picture records.
 //!
 //! A record PNG is a 576×576 RGBA image whose disc is opaque and whose four
 //! corners are fully transparent. [`add_print_calibration`] leaves every disc

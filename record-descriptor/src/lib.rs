@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Public Wavey 1.0 `WVR1` rim descriptor wire-format, encoding, decoding,
+//! Public Bitneedle 1.0 `WVR1` rim descriptor wire-format, encoding, decoding,
 //! self-healing Reed-Solomon FEC, and cryptographic commitment primitives.
 //!
 //! `WVR1` splits the rim descriptor into three regions:
@@ -627,7 +627,7 @@ pub fn decrypt_cache_envelope(
 // Agile Cryptographic Attestations & Seek / Encryption Descriptors
 // ---------------------------------------------------------------------------
 
-/// Cryptographic attestation over a Wavey 1.0 press or deferred commitment.
+/// Cryptographic attestation over a Bitneedle 1.0 press or deferred commitment.
 ///
 /// Supports algorithm agility:
 /// - `sig_alg == 1` (`SIG_ALG_ED25519`): 64-byte inline Ed25519 signature.

@@ -1,4 +1,4 @@
-# Bitneedle (Wavey picture record format 1.0)
+# Bitneedle picture record format 1.0
 
 Bitneedle cuts a virtual vinyl record to RIAA and IEC 60098 physical geometry inside a lossless `576 x 576` RGBA image. Every physical band scales to real pressing dimensions: outer rim, lead-in, program spiral, silent groove, run-out, finishing lock ring, label, and UK `7.24 mm` spindle hole. A decoder traces that groove from rim to center in exact integer `Q16.16` coordinates and plays the audio directly from the pixels.
 
@@ -8,7 +8,7 @@ Any lossless image format works (PNG, lossless WebP, BMP, TIFF, or raw RGBA).
 
 Bitneedle began in June 2024 with a Bitcoin Ordinals release: **Lori Asha** inscribed ***Sugar Free (Bitcoin Editions)***, the first EP inscribed on Bitcoin, with lead single *Westside* landing on-chain on **23 June 2024** ahead of its **22 July 2024** streaming release. Those 2024 editions stored EnCodec 48 kHz audio in raw RGB track-map PNGs rendered by a shared recursive browser script.
 
-The official **Wavey Picture Record Format 1.0** (`WVR1` / `WVA1` / `WVS1` / `WVP1`) embeds the entire self-healing record stack inside a standalone `576 x 576` image:
+The official **Bitneedle picture record format 1.0** (`WVR1` / `WVA1` / `WVS1` / `WVP1`) embeds the entire self-healing record stack inside a standalone `576 x 576` image:
 
 * **Self-healing rim descriptor (`WVR1`):** Disc profile, `Q16.16` spiral pitch, `WVA1` stream length, release identity, credits, ISRC/ISWC/GTIN codes, `toned-v3` field map, and press signatures sit in the `2-2-2` RGB-LSB lead-in and run-out grooves with interleaved `GF(256)` Reed-Solomon parity.
 * **Groove-order `FrameHeaderV2` audio (`WVA1` and `WVG1`):** CRC-32-checked audio packets (`ECDC`, `OPUS`, `OPUS-CUSTOM`, `FLAC`), zero-nonce `NTE1` encryption, and `WVG1` Cauchy `GF(256)` inter-track repair rings follow integer `Q16.16` spiral paths.
@@ -19,7 +19,7 @@ The official **Wavey Picture Record Format 1.0** (`WVR1` / `WVA1` / `WVS1` / `WV
   <thead>
     <tr>
       <th align="center" width="50%">2024 Bitcoin Edition</th>
-      <th align="center" width="50%">Wavey Picture Record Format 1.0</th>
+      <th align="center" width="50%">Bitneedle picture record format 1.0</th>
     </tr>
   </thead>
   <tbody>
@@ -54,7 +54,7 @@ The official **Wavey Picture Record Format 1.0** (`WVR1` / `WVA1` / `WVS1` / `WV
 
 | Document | Scope |
 | --- | --- |
-| [**Wavey Picture Record Format 1.0 Specification**](bitneedle-format/wavey-record-format-1.0.txt) | Official normative specification for `WVR1`, `WVA1`, `WVG1`, `WVS1`, `WVD1`, `WVC1`, `WVP1`, `Q16.16` spiral math, `GF(256)` FEC, and test vectors. |
+| [**Bitneedle picture record format 1.0 specification**](bitneedle-format/bitneedle-picture-record-format-1.0.txt) | Official normative specification for `WVR1`, `WVA1`, `WVG1`, `WVS1`, `WVD1`, `WVC1`, `WVP1`, `Q16.16` spiral math, `GF(256)` FEC, and test vectors. |
 | [**Format Guide and Draft Archive**](bitneedle-format/README.md) | Visual overview of 1.0 layers and archive of historical drafts `draft-00` through `draft-07` ([`TODO.md`](bitneedle-format/TODO.md)). |
 | [**Quantum-Safe Tape DRM Specification (`BTD1` / `BTE1`)**](docs/TAPE_DRM_SPECIFICATION.md) | Two-tier playback (open `WVA1` groove + device-locked lossless master), X-Wing (`X25519 + ML-KEM-768`), and `1..N` device re-encapsulation. |
 | [**Dead Wax and Run-Out Study**](docs/DEAD_WAX_STUDY.md) | Silent groove, IEC 60098 run-out pitch limits, and finishing-groove study. |

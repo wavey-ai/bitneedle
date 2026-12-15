@@ -10,7 +10,7 @@
   const DEFAULT_SPIRAL_MODE = "record-core";
   const DEFAULT_LABEL_STYLE = "master";
 
-  // Canonical 576px Wavey 1.0 carrier geometry (UK 7.24 mm spindle hole across
+  // Canonical 576px Bitneedle 1.0 carrier geometry (UK 7.24 mm spindle hole across
   // all three profiles, US 45 38.1 mm dink optional, IEC 60098 Lead-Out Rev 4).
   const PROFILE_GEOMETRY = Object.freeze({
     single45: Object.freeze({

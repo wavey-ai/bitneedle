@@ -1,6 +1,6 @@
 # test-spin
 
-Diagnostic inspection, manifest reporting, and carrier-tier verification for Wavey 1.0 picture records.
+Diagnostic inspection, manifest reporting, and carrier-tier verification for Bitneedle 1.0 picture records.
 
 `test-spin` decodes and validates the `WVR1` rim descriptor (including Reed-Solomon self-healing and press or deferred commitments), the `WVA1` `FrameHeaderV2` audio stream, `WVG1` gap rings, and `WVS1` sidecar carriers (`WVD1` display headers, attestations, and `BTD1` Tape capsules), formatting flat human-readable and JSON reports.
 

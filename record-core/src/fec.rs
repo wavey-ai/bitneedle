@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Finite-field `GF(256)` Forward Error Correction for Wavey 1.0 picture records:
+//! Finite-field `GF(256)` Forward Error Correction for Bitneedle 1.0 picture records:
 //!
 //! 1. **Interleaved systematic Reed-Solomon (`RS`) with Berlekamp-Massey, Chien
 //!    search, and Forney error evaluation**: self-heals *unknown* byte/pixel

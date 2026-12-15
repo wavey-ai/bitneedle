@@ -1,6 +1,6 @@
 # record-cut-wasm
 
-WebAssembly facade for Wavey 1.0 record authoring: rendering `WVA1` payload entries and multi-track programs to `576 x 576` record PNGs, `WVS1` and `WVD1` sidecar authoring, `WVP1` (`.wvp`) packaging, and record-label profile helpers.
+WebAssembly facade for Bitneedle 1.0 record authoring: rendering `WVA1` payload entries and multi-track programs to `576 x 576` record PNGs, `WVS1` and `WVD1` sidecar authoring, `WVP1` (`.wvp`) packaging, and record-label profile helpers.
 
 Decoding, verification, `WVP1` PNG reconstruction, and sidecar inspection live in `record-wasm`.
 

@@ -2,14 +2,14 @@
 
 Status: Official 1.0 (`suite_id = 1`)
 Reference crate: [`record-drm`](../record-drm)
-Format specification: [`bitneedle-format/wavey-record-format-1.0.txt`](../bitneedle-format/wavey-record-format-1.0.txt)
+Format specification: [`bitneedle-format/bitneedle-picture-record-format-1.0.txt`](../bitneedle-format/bitneedle-picture-record-format-1.0.txt)
 License: **Wavey Artist Source Licence** ([`LICENSE`](../LICENSE) / [`LICENSE-ARTIST`](../LICENSE-ARTIST)), Patent pending ([`PATENTS.md`](../PATENTS.md))
 
 ---
 
 ## 1. Design goal
 
-A pressed Wavey 1.0 picture record PNG separates audio playback into two tiers:
+A pressed Bitneedle 1.0 picture record PNG separates audio playback into two tiers:
 
 1. **Open groove (`WVA1`):** The audio groove cut into the `576 x 576` spiral stays unencrypted. Any recipient plays the picture record offline without an account or license check.
 2. **Device-locked lossless master (`BTE1`):** The 24-bit lossless `FLAC` master is encrypted under a random 256-bit Tape Content Key (`TCK`). Each buyer's PNG carries a signed `BTD1` rights capsule (~2.6 KB) inside the `WVS1` sidecar that encapsulates `TCK` to the device's full **X-Wing (`X25519 + ML-KEM-768`)** public key.

@@ -1,6 +1,6 @@
 # record-groove
 
-Groove pixel encoding, continuous `toned-v3` color-field modulation, and OKLCH lightness utilities for Wavey 1.0 picture records.
+Groove pixel encoding, continuous `toned-v3` color-field modulation, and OKLCH lightness utilities for Bitneedle 1.0 picture records.
 
 This crate converts byte streams to and from RGBA pixels without coupling to disc profiles or spiral geometry.
 
@@ -44,7 +44,7 @@ let groove_rgba = encode_toned_field(&bytes, &field, &coords, 576, 576)?;
 let recovered = decode_toned_field(&groove_rgba, &field, &coords, 576, 576, Some(bytes.len()))?;
 ```
 
-See [`../bitneedle-format/wavey-record-format-1.0.txt`](../bitneedle-format/wavey-record-format-1.0.txt) (Section 9) for the normative `toned-v3` specification.
+See [`../bitneedle-format/bitneedle-picture-record-format-1.0.txt`](../bitneedle-format/bitneedle-picture-record-format-1.0.txt) (Section 9) for the normative `toned-v3` specification.
 
 ## Licence
 

@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Canonical Wavey 1.0 domain-separated cryptographic commitments.
+//! Canonical Bitneedle 1.0 domain-separated cryptographic commitments.
 //!
 //! All commitments hash canonical wire byte slices directly with explicit
 //! NUL-terminated domain tags so immutable press cores (`WVR1` tags `0x01..=0x06`),

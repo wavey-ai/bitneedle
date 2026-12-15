@@ -1,10 +1,10 @@
-# Wavey picture record format 1.0
+# Bitneedle picture record format 1.0
 
-This guide summarizes the official Wavey Picture Record Format 1.0, which combines a `WVR1` rim descriptor, a `WVA1` groove audio stream, and an optional `WVS1` sidecar inside a `576 x 576` RGBA image.
+Wavey Inc publishes the Bitneedle picture record format 1.0. Each record combines a `WVR1` rim descriptor, a `WVA1` groove audio stream, and an optional `WVS1` sidecar inside a `576 x 576` RGBA image.
 
 `WVP1` (`.wvp`) transports these exact components along with an optional `ArtworkBase` PNG section for pixel-exact reconstruction of the `576 x 576` record image.
 
-The normative specification is [`wavey-record-format-1.0.txt`](wavey-record-format-1.0.txt). Historical pre-1.0 drafts remain archived in `draft-bitneedle-picture-record-format-00.txt` through `draft-bitneedle-picture-record-format-07.txt`.
+The normative specification is [`bitneedle-picture-record-format-1.0.txt`](bitneedle-picture-record-format-1.0.txt). Historical pre-1.0 drafts remain archived in `draft-bitneedle-picture-record-format-00.txt` through `draft-bitneedle-picture-record-format-07.txt`.
 
 The [two-note record](../bitneedle/examples/records/two-notes.record.png) holds 1⅓ seconds of mono audio. Compare a decoder's output with the [extracted FLAC](../bitneedle/examples/records/two-notes.flac) and the hashes in Appendix A.6.
 
@@ -83,6 +83,5 @@ Because `descriptor_commitment` (`wavey.record.wvr1-core.v1\0`) hashes only the 
 
 ## Historical draft archive
 
-* [`wavey-record-format-1.0.txt`](wavey-record-format-1.0.txt): Official 1.0 specification.
 * [`draft-bitneedle-picture-record-format-07.txt`](draft-bitneedle-picture-record-format-07.txt): Final pre-1.0 draft (`BRD1` / `BRS1` / `BSC1` / `BPK1`).
 * `draft-bitneedle-picture-record-format-00.txt` through `draft-bitneedle-picture-record-format-06.txt`: Earlier working drafts.

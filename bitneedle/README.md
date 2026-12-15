@@ -1,6 +1,6 @@
 # bitneedle
 
-Facade crate re-exporting Wavey 1.0 picture-record primitives (`bitneedle-id`, `bytes2rgb`, `record-core`, `record-descriptor`, `record-decode`, `record-sidecar`, and `record-package`).
+Facade crate re-exporting Bitneedle 1.0 picture-record primitives (`bitneedle-id`, `bytes2rgb`, `record-core`, `record-descriptor`, `record-decode`, `record-sidecar`, and `record-package`).
 
 ## Licence
 

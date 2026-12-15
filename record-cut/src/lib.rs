@@ -5,7 +5,7 @@
 
 #![doc = include_str!("../README.md")]
 
-//! Canonical Wavey 1.0 `WVA1` (`FrameHeaderV2` + `NTE1`) record-stream creation
+//! Canonical Bitneedle 1.0 `WVA1` (`FrameHeaderV2` + `NTE1`) record-stream creation
 //! and `WVR1` descriptor authoring.
 
 use anyhow::{bail, Context, Result};

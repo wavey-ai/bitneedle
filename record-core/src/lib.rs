@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Public Wavey 1.0 picture record wire-format, geometry, spiral tracing, FEC,
+//! Public Bitneedle 1.0 picture record wire-format, geometry, spiral tracing, FEC,
 //! `WVA1` (`FrameHeaderV2` + `NTE1`) stream framing, and verification primitives.
 
 pub mod chunk;
@@ -40,7 +40,7 @@ pub const PAYLOAD_ENCODING_RGB: &str = "rgb";
 pub const LEAD_IN_TURNS: f64 = 2.0;
 pub const RUN_OUT_TURNS: f64 = 2.0;
 
-/// Frozen IEC 60098 pressed dead-wax lead-out geometry revision for Wavey 1.0.
+/// Frozen IEC 60098 pressed dead-wax lead-out geometry revision for Bitneedle 1.0.
 pub const LEAD_OUT_REVISION_PRESSED: u8 = 4;
 pub const LEAD_OUT_REVISION: u8 = LEAD_OUT_REVISION_PRESSED;
 
@@ -90,7 +90,7 @@ pub const KNOWN_RECORD_PROFILES: &[&str] = &["single45", "ten", "lp"];
 // Exact Rational Playback Speed
 // ---------------------------------------------------------------------------
 
-/// Exact rational rotational speed for Wavey 1.0 picture records.
+/// Exact rational rotational speed for Bitneedle 1.0 picture records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "milliRpm", rename_all = "camelCase")]
 pub enum PlaybackSpeed {

@@ -2,7 +2,7 @@
 name = "record-groove"
 version = "1.0.0"
 edition = "2021"
-description = "Wavey 1.0 byte-to-pixel carrier encoding and toned-v3 field primitives"
+description = "Bitneedle 1.0 byte-to-pixel carrier encoding and toned-v3 field primitives"
 repository = "https://github.com/wavey-ai/bitneedle"
 readme = "README.md"
 license-file = "LICENSE"

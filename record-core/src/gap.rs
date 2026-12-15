@@ -5,7 +5,7 @@
 
 //! Inter-track silence and audio repair rings: the `WVG1` payload format.
 //!
-//! In Wavey 1.0, silent inter-track gaps can either use zero stream bytes via
+//! In Bitneedle 1.0, silent inter-track gaps can either use zero stream bytes via
 //! a `FrameHeaderV2` PTS jump + `FLAG_DISCONTINUITY`, or cut a visible dark
 //! inter-track band (`WVG1`) onto the disc. When radial headroom permits,
 //! `WVG1` sets [`GAP_FLAG_CAUCHY_FEC`] (`0x01`) and fills the dark gap band
@@ -16,7 +16,7 @@
 use crate::fec::{encode_cauchy_erasure_shards, recover_cauchy_erasure_shards};
 use anyhow::{bail, ensure, Context, Result};
 
-/// Four-byte payload magic identifying a Wavey 1.0 inter-track gap ring.
+/// Four-byte payload magic identifying a Bitneedle 1.0 inter-track gap ring.
 pub const GAP_MAGIC: &[u8; 4] = b"WVG1";
 /// Current `WVG1` payload version.
 pub const GAP_VERSION: u8 = 1;

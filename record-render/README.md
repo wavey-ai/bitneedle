@@ -1,6 +1,6 @@
 # record-render
 
-Reference `576 x 576` RGBA picture-record press and lossless multi-format exporter for Wavey 1.0 (`WVR1` + `WVA1`).
+Reference `576 x 576` RGBA picture-record press and lossless multi-format exporter for Bitneedle 1.0 (`WVR1` + `WVA1`).
 
 `record-render` fits `WVA1` audio streams onto the three physical vinyl profiles (`single45`, `ten`, and `lp`), traces integer `Q16.16` spirals (`Archimedean`, `VariPitch`, and `LoudnessVariPitch`), modulates `rgb` or `toned-v3` program grooves, and paints self-healing `2-2-2` RGB-LSB `WVR1` rim descriptors across the lead-in and IEC 60098 run-out bands.
 

@@ -1,12 +1,12 @@
 # `record-drm`
 
-Quantum-safe lossless Tape DRM (`BTD1` / `BTE1`) and `WVS1` PNG sidecar embedding for Wavey 1.0 picture records.
+Quantum-safe lossless Tape DRM (`BTD1` / `BTE1`) and `WVS1` PNG sidecar embedding for Bitneedle 1.0 picture records.
 
 ## Overview
 
-`record-drm` separates a pressed Wavey 1.0 record into two playback tiers inside one `576 x 576` PNG file:
+`record-drm` separates a pressed Bitneedle 1.0 record into two playback tiers inside one `576 x 576` PNG file:
 
-* **Picture record groove (`WVA1`):** Open audio stream decoded directly from the groove pixels by any Wavey 1.0 player offline.
+* **Picture record groove (`WVA1`):** Open audio stream decoded directly from the groove pixels by any Bitneedle 1.0 player offline.
 * **Lossless studio master (`BTE1`):** Sealed under a 256-bit Tape Content Key (`TCK`) using `XChaCha20-Poly1305`, with `TCK` encapsulated inside a signed `BTD1` capsule (`SIDECAR_TYPE_TAPE_CAPSULE = 4`) to the buyer's 1,216-byte **X-Wing (`X25519 + ML-KEM-768`)** device public key.
 
 ## Features

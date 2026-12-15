@@ -1,6 +1,6 @@
 # record-proof (`WVPF`)
 
-Print-calibration target generator for `576 x 576` Wavey 1.0 picture records.
+Print-calibration target generator for `576 x 576` Bitneedle 1.0 picture records.
 
 `record-proof` reads a rendered `576 x 576` record PNG and writes a proof PNG that preserves the central disc byte-for-byte while adding mini-record color-calibration targets in the four corners:
 

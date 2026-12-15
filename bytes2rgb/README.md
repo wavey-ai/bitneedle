@@ -1,6 +1,6 @@
 # bytes2rgb
 
-Color, integer luma, and continuous tone-field (`toned-v3`) pixel coding for Wavey 1.0 picture records.
+Color, integer luma, and continuous tone-field (`toned-v3`) pixel coding for Bitneedle 1.0 picture records.
 
 This crate packs and recovers byte streams in `576 x 576` RGBA buffers:
 

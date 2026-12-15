@@ -2,7 +2,7 @@
 name = "bytes2rgb"
 version = "1.0.0"
 edition = "2021"
-description = "Deterministic byte/RGB pixel coding and toned-v3 field primitives for Wavey 1.0 picture records"
+description = "Deterministic byte/RGB pixel coding and toned-v3 field primitives for Bitneedle 1.0 picture records"
 repository = "https://github.com/wavey-ai/bitneedle"
 readme = "README.md"
 license-file = "LICENSE"

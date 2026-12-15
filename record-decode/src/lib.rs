@@ -3,7 +3,7 @@
 // Patent pending. All patent rights are reserved except as expressly granted by the licence.
 // Commercial licensing: label@yl.vin
 
-//! Decoder for Wavey 1.0 (`WVR1` + `WVA1`) picture records across PNG and
+//! Decoder for Bitneedle 1.0 (`WVR1` + `WVA1`) picture records across PNG and
 //! optional lossless raster formats, including automatic Reed-Solomon rim
 //! self-healing and `WVG1` Cauchy audio-packet healing.
 
